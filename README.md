@@ -7,7 +7,7 @@ Install dependencies once with `npm install`, then start both the API and fronte
 ```sh
 npm run dev
 ```
-
+Deployed Link:https://campusmind-ai-3q90.onrender.com/
 Copy `.env.example` to `.env` and set `MONGODB_URI` to your local MongoDB or MongoDB Atlas connection string. The API retries the connection while MongoDB is unavailable; database-backed requests return an explicit unavailable response until it connects. Open the Vite URL printed in the terminal (normally `http://localhost:5173`). The frontend proxies `/api` requests to Express on port `3001`. Stop both services together with **Ctrl+C**.
 
 ## Production
