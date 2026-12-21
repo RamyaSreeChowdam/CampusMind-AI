@@ -1,0 +1,20 @@
+{
+  "id": "/",
+  "name": "CampusMind AI",
+  "short_name": "CampusMind",
+  "description": "Report, track, and resolve campus issues.",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "portrait-primary",
+  "background_color": "#f6f7fb",
+  "theme_color": "#7467dc",
+  "icons": [
+    {
+      "src": "/app-icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

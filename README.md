@@ -28,6 +28,7 @@ This can result in:
 - Delayed resolution and accountability.
 
 CampusMind AI addresses these challenges through AI-driven automation and multi-agent coordination.
+Students can register themselves. Faculty, department, and administrator accounts must be provisioned by an authorized administrator; public registration rejects privileged roles. Existing accounts and records are retained.
 
 ## 💡 Key Features
 
@@ -213,3 +214,21 @@ Gouthami Institute of Technology and Management for Women
 ### 💡 Our Vision
 
 *"We don't just collect complaints. We intelligently coordinate solutions."*
+
+Department staff receive a live notification and an optional sound alert when a complaint is assigned to their department. If nobody posts a department update within `DEPARTMENT_RESPONSE_INTERVAL_HOURS` (24 hours by default), the server sends one reminder to that department. Set this variable in `.env` to a positive number of hours. Sound alerts are enabled by default and can be turned off in the notifications panel; the department account must be signed in with CampusMind open to hear live alerts.
+
+## Mobile, push, and SMS notifications
+
+The app includes a responsive mobile queue, installable PWA shell, and MongoDB-backed notification inbox. The service worker caches only the application shell and static assets; it never caches authenticated API responses, complaint records, or evidence. An offline complaint is not stored in browser storage and must be submitted again after reconnecting.
+
+Firebase Cloud Messaging is optional. To enable Android Chrome and supported installed-PWA push:
+
+1. Create a Firebase project and Web App, enable Firebase Cloud Messaging, configure the deployed app domain as an authorized domain, and generate a Web Push certificate key pair.
+2. Set `FIREBASE_WEB_CONFIG` to the Firebase Web App config JSON, `FIREBASE_VAPID_KEY` to its public Web Push key, and `FIREBASE_SERVICE_ACCOUNT_JSON` to the server-side service-account JSON in Render Environment (or local `.env`). Never put the service-account JSON in frontend code or commit it.
+3. Redeploy/restart the server. A signed-in user enables push on each device from Notifications; permission is requested only after that action. The service supports up to 10 registered device tokens per user and removes tokens Firebase identifies as invalid.
+
+SMS fallback uses Twilio when configured. Set `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, and `TWILIO_FROM_NUMBER` on the server. Users must enter a phone number in international format and explicitly opt in under Settings. Carrier charges may apply.
+
+Notification records are queued in MongoDB when delivery providers are unavailable. `Pending` means queued, `Sent` means accepted by a delivery provider, `Delivered` is recorded only after the open web app confirms receipt, and `Read`/`Acknowledged` represent user actions. FCM acceptance alone is not reported as device delivery. Failed eligible sends retry with backoff; device-offline delivery depends on Firebase's push service and device reconnection.
+
+Department response reminders use `DEPARTMENT_RESPONSE_INTERVAL_HOURS` (24 by default). Unacknowledged complaints are escalated to configured admin accounts after `DEPARTMENT_ESCALATION_INTERVAL_HOURS` (48 by default); each escalation is retained in the complaint's escalation history.

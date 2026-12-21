@@ -1,10 +1,10 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import {
   Bell, Search, LayoutDashboard, ClipboardList, Plus, Building2, Bot,
   BarChart3, Users, Settings, LifeBuoy, ChevronDown, ChevronRight,
   ArrowUpRight, Clock3, CheckCircle2, CircleDot, AlertTriangle,
   MapPin, MoreHorizontal, X, Menu, GraduationCap, ShieldCheck, LogOut,
-  Cpu, BrainCircuit, Radio, Zap, Volume2, VolumeX,
+  Cpu, BrainCircuit, Radio, Zap, Volume2, VolumeX, Home, Download, ArrowLeft,
 } from 'lucide-react'
 import {
   AreaChart, Area, XAxis, YAxis, CartesianGrid, Tooltip,
@@ -22,6 +22,12 @@ const departments = [
 
 const locations = [
   'Block 1', 'Block 2', 'Block 3', 'Block 4', 'Canteen',
+]
+
+const categories = [
+  'General campus issue', 'Network connectivity', 'Water and sanitation',
+  'Classroom technology', 'Electronics and lab equipment', 'Electrical equipment',
+  'Campus facilities',
 ]
 
 const campusHighlights = [
@@ -43,7 +49,14 @@ async function api(path, options = {}) {
   const token = localStorage.getItem('campusmind_token')
   const headers = { ...(options.headers || {}) }
   if (token) headers.Authorization = `Bearer ${token}`
-  const response = await fetch(path, { ...options, headers })
+  let response
+  try {
+    response = await fetch(path, { ...options, headers })
+  } catch {
+    throw new Error(navigator.onLine
+      ? 'Could not reach CampusMind. Your complaint was not submitted; please retry.'
+      : 'You are offline. Your complaint was not submitted or saved locally; reconnect and retry.')
+  }
   const body = await response.json().catch(() => ({}))
   if (!response.ok) {
     const error = new Error(body.error || 'Request failed')
@@ -51,6 +64,13 @@ async function api(path, options = {}) {
     throw error
   }
   return body
+}
+
+async function installApplication() {
+  if (!installPrompt) return
+  await installPrompt.prompt()
+  await installPrompt.userChoice
+  setInstallPrompt(null)
 }
 
 function formatDateTime(value) {
@@ -76,6 +96,7 @@ function playNotificationSound() {
   gain.gain.exponentialRampToValueAtTime(0.001, context.currentTime + 0.35)
   oscillator.connect(gain)
   gain.connect(context.destination)
+  context.resume().catch(() => {})
   oscillator.start()
   oscillator.stop(context.currentTime + 0.35)
   oscillator.addEventListener('ended', () => context.close(), { once: true })
@@ -91,6 +112,12 @@ function App() {
   const [serverMessage, setServerMessage] = useState('')
   const [complaints, setComplaints] = useState([])
   const [notifications, setNotifications] = useState([])
+  const [toastNotification, setToastNotification] = useState(null)
+  const [selectedComplaintId, setSelectedComplaintId] = useState(() => new URLSearchParams(window.location.search).get('complaint') || '')
+  const [pushStatus, setPushStatus] = useState('')
+  const [installPrompt, setInstallPrompt] = useState(null)
+  const playedNotificationIds = useRef(new Set())
+  const pushMessageCleanup = useRef(null)
   const [soundEnabled, setSoundEnabled] = useState(() => localStorage.getItem('campusmind_sound_enabled') !== 'false')
   const [stats, setStats] = useState({ total: 0, inProgress: 0, resolved: 0, attention: 0, trend: [] })
   const [user, setUser] = useState(() => {
@@ -150,12 +177,51 @@ function App() {
     const events = new EventSource(`/api/events?token=${encodeURIComponent(localStorage.getItem('campusmind_token'))}`)
     events.addEventListener('complaint-created', loadLiveData)
     events.addEventListener('complaint-updated', loadLiveData)
-    events.addEventListener('department-alert', () => {
+    events.addEventListener('notification', event => {
+      const { notification } = JSON.parse(event.data)
+      setNotifications(current => [notification, ...current.filter(item => item.id !== notification.id)].slice(0, 100))
+      setToastNotification(notification)
       loadLiveData()
-      if (soundEnabled) playNotificationSound()
+      if (notification.type === 'test' && notification.id) playedNotificationIds.current.add(notification.id)
+      if (notification.id && !playedNotificationIds.current.has(notification.id)) {
+        playedNotificationIds.current.add(notification.id)
+        if (soundEnabled) playNotificationSound()
+        if (document.hidden && 'Notification' in window && window.Notification.permission === 'granted') {
+          new window.Notification(notification.title, {
+            body: notification.message,
+            icon: '/app-icon.svg',
+            tag: notification.id,
+            data: { complaintId: notification.complaintId },
+          })
+        }
+      }
+      api(`/api/notifications/${notification.id}/delivered`, { method: 'PATCH' })
+        .catch(error => setServerMessage(error.message))
     })
     return () => events.close()
   }, [tokenReady, soundEnabled])
+
+  useEffect(() => {
+    if ('serviceWorker' in navigator) {
+      navigator.serviceWorker.register('/sw.js').catch(error => {
+        setServerMessage(`Offline app shell could not be enabled: ${error.message}`)
+      })
+    }
+    const handleInstallPrompt = event => {
+      event.preventDefault()
+      setInstallPrompt(event)
+    }
+    window.addEventListener('beforeinstallprompt', handleInstallPrompt)
+    return () => {
+      window.removeEventListener('beforeinstallprompt', handleInstallPrompt)
+      pushMessageCleanup.current?.()
+    }
+  }, [])
+
+  useEffect(() => {
+    if (!selectedComplaintId || !user) return
+    setActiveNav(user.role === 'department' ? 'Departments' : ['student', 'faculty'].includes(user.role) ? 'My Complaints' : 'Overview')
+  }, [selectedComplaintId, user])
 
   useEffect(() => {
     localStorage.setItem('campusmind_sound_enabled', String(soundEnabled))
@@ -176,10 +242,114 @@ function App() {
     setTokenReady(false)
     setComplaints([])
     setStats({ total: 0, inProgress: 0, resolved: 0, attention: 0 })
+    setNotifications([])
+    setSelectedComplaintId('')
+    setToastNotification(null)
+  }
+
+  function navigateTo(page) {
+    setActiveNav(page)
+    setMobileNav(false)
+  }
+
+  async function openNotification(notification) {
+    setToastNotification(null)
+    setShowNotifications(false)
+    const destination = user?.role === 'department' ? 'Departments' : ['student', 'faculty'].includes(user?.role) ? 'My Complaints' : 'Overview'
+    navigateTo(destination)
+    setSelectedComplaintId(notification.complaintId || '')
+    if (notification.id) {
+      try {
+        await api(`/api/notifications/${notification.id}/read`, { method: 'PATCH' })
+        setNotifications(current => current.map(item => item.id === notification.id ? { ...item, read: true, deliveryStatus: 'Read' } : item))
+      } catch (error) {
+        setServerMessage(error.message)
+      }
+    }
+  }
+
+  async function enablePushNotifications() {
+    setPushStatus('Checking push notification setup…')
+    try {
+      if (!('Notification' in window) || !('serviceWorker' in navigator)) {
+        throw new Error('Push notifications are not supported by this browser')
+      }
+      const configuration = await api('/api/notifications/push-config')
+      if (!configuration.enabled) throw new Error('Push delivery is not configured by the administrator yet')
+      const permission = await window.Notification.requestPermission()
+      if (permission !== 'granted') throw new Error('Notification permission was not granted')
+      const [firebaseApp, firebaseMessaging] = await Promise.all([
+        import('firebase/app'),
+        import('firebase/messaging'),
+      ])
+      if (!await firebaseMessaging.isSupported()) throw new Error('Push notifications are not supported in this browser')
+      const app = firebaseApp.getApps()[0] || firebaseApp.initializeApp(configuration.config)
+      const messaging = firebaseMessaging.getMessaging(app)
+      const serviceWorkerRegistration = await navigator.serviceWorker.register(
+        `/firebase/firebase-messaging-sw.js?config=${encodeURIComponent(JSON.stringify(configuration.config))}`,
+      )
+      const token = await firebaseMessaging.getToken(messaging, {
+        vapidKey: configuration.vapidKey,
+        serviceWorkerRegistration,
+      })
+      if (!token) throw new Error('Firebase did not return a device token')
+      await api('/api/notifications/devices', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ token }),
+      })
+      pushMessageCleanup.current?.()
+      pushMessageCleanup.current = firebaseMessaging.onMessage(messaging, payload => {
+        loadLiveData()
+        const notificationId = payload.data?.notificationId
+        if (notificationId) {
+          api(`/api/notifications/${notificationId}/delivered`, { method: 'PATCH' })
+            .catch(error => setServerMessage(error.message))
+        }
+        if (notificationId && !playedNotificationIds.current.has(notificationId)) {
+          playedNotificationIds.current.add(notificationId)
+          if (soundEnabled) playNotificationSound()
+          setToastNotification({
+            id: notificationId,
+            complaintId: payload.data?.complaintId,
+            title: payload.data?.title || 'CampusMind alert',
+            message: payload.data?.body || 'A complaint needs your attention.',
+            priority: payload.data?.priority || 'Medium',
+          })
+        }
+      })
+      setPushStatus('Push notifications are enabled for this device.')
+    } catch (error) {
+      setPushStatus(error.message)
+    }
+  }
+
+  async function sendTestNotification() {
+    try {
+      playNotificationSound()
+      if ('Notification' in window && window.Notification.permission === 'granted') {
+        new window.Notification('CampusMind test alert', { body: 'Your browser notification settings are working.', icon: '/app-icon.svg', tag: 'campusmind-test' })
+      }
+      await api('/api/notifications/test', { method: 'POST' })
+      setPushStatus('Test alert sent. Push delivery may take a moment.')
+    } catch (error) {
+      setPushStatus(error.message)
+    }
+  }
+
+  async function acknowledgeNotification(notification) {
+    try {
+      await api(`/api/notifications/${notification.id}/acknowledge`, { method: 'PATCH' })
+      setNotifications(current => current.map(item => item.id === notification.id ? { ...item, read: true, deliveryStatus: 'Acknowledged', acknowledgedAt: new Date().toISOString() } : item))
+      await loadLiveData()
+    } catch (error) {
+      setServerMessage(error.message)
+    }
   }
 
   return (
     <div className="app-shell">
+      {mobileNav && <button className="sidebar-backdrop" aria-label="Close navigation" onClick={() => setMobileNav(false)} />}
       <aside className={`sidebar ${mobileNav ? 'mobile-open' : ''}`}>
         <div className="brand">
           <div className="brand-mark"><GraduationCap size={21} /></div>
@@ -191,17 +361,17 @@ function App() {
         <nav>
           <p className="nav-label">Workspace</p>
           {navItems.map(({ label, icon: Icon }) => (
-            <button key={label} className={`nav-item ${activeNav === label ? 'active' : ''}`} onClick={() => setActiveNav(label)}>
+            <button key={label} className={`nav-item ${activeNav === label ? 'active' : ''}`} onClick={() => navigateTo(label)}>
               <Icon size={19} /><span>{label}</span>
             </button>
           ))}
           <p className="nav-label">Management</p>
-          <button className="nav-item" onClick={() => setActiveNav('Departments')}><Users size={19} /><span>Departments</span></button>
-          <button className="nav-item" onClick={() => setActiveNav('Analytics')}><BarChart3 size={19} /><span>Analytics</span></button>
+          <button className="nav-item" onClick={() => navigateTo('Departments')}><Users size={19} /><span>Departments</span></button>
+          <button className="nav-item" onClick={() => navigateTo('Analytics')}><BarChart3 size={19} /><span>Analytics</span></button>
         </nav>
         <div className="sidebar-footer">
-          <button className="nav-item" onClick={() => setActiveNav('Help & Support')}><LifeBuoy size={19} /><span>Help & Support</span></button>
-          <button className="nav-item" onClick={() => setActiveNav('Settings')}><Settings size={19} /><span>Settings</span></button>
+          <button className="nav-item" onClick={() => navigateTo('Help & Support')}><LifeBuoy size={19} /><span>Help & Support</span></button>
+          <button className="nav-item" onClick={() => navigateTo('Settings')}><Settings size={19} /><span>Settings</span></button>
           {user ? (
             <button className="profile profile-button" onClick={logout}>
               <div className="avatar">{user.name.split(' ').map(part => part[0]).join('').slice(0, 2).toUpperCase()}</div>
@@ -220,10 +390,11 @@ function App() {
 
       <main className="main">
         <header className="topbar">
-          <button className="menu-button" onClick={() => setMobileNav(!mobileNav)}><Menu size={21} /></button>
+          <button className="menu-button" aria-label="Open navigation" onClick={() => setMobileNav(!mobileNav)}><Menu size={21} /></button>
           <div className="search-box"><Search size={18} /><input aria-label="Search" value={searchTerm} onChange={event => setSearchTerm(event.target.value)} placeholder="Search complaints or locations..." /><kbd>⌘ K</kbd></div>
           <div className="top-actions">
-            <button className="icon-button" aria-label="Notifications" onClick={() => setShowNotifications(!showNotifications)}><Bell size={19} /><i /></button>
+            <button className="icon-button" aria-label={`Notifications, ${notifications.filter(item => !item.read).length} unread`} onClick={() => setShowNotifications(!showNotifications)}><Bell size={19} />{notifications.some(item => !item.read) && <i />}{notifications.filter(item => !item.read).length > 0 && <span className="notification-count">{notifications.filter(item => !item.read).length}</span>}</button>
+            {installPrompt && <button className="install-button" onClick={installApplication}><Download size={15}/><span>Install</span></button>}
             <button className="campus-select"><span className="campus-crest">C</span><span>College Campus</span><ChevronDown size={15} /></button>
           </div>
         </header>
@@ -231,8 +402,15 @@ function App() {
           notifications={notifications}
           soundEnabled={soundEnabled}
           onToggleSound={() => setSoundEnabled(enabled => !enabled)}
+          onTest={sendTestNotification}
+          onEnablePush={enablePushNotifications}
+          onOpen={openNotification}
+          onAcknowledge={acknowledgeNotification}
+          user={user}
+          pushStatus={pushStatus}
           onClose={() => setShowNotifications(false)}
         />}
+        {toastNotification && <button className={`notification-toast priority-${(toastNotification.priority || 'Medium').toLowerCase()}`} onClick={() => openNotification(toastNotification)}><strong>{toastNotification.title}</strong><span>{toastNotification.message}</span><small>{toastNotification.complaintId || 'Tap to view notification'}</small><span className="toast-dismiss" onClick={event => { event.stopPropagation(); setToastNotification(null) }}>Dismiss</span></button>}
 
         <div className="content">
           {serverMessage && <div className="database-warning"><AlertTriangle size={17}/><span>{serverMessage}</span></div>}
@@ -280,6 +458,7 @@ function App() {
             <StatCard title="In progress" value={stats.inProgress} change="" icon={Clock3} tone="amber" />
             <StatCard title="Resolved" value={stats.resolved} change="" icon={CheckCircle2} tone="green" />
             <StatCard title="Needs attention" value={stats.attention} change="" icon={AlertTriangle} tone="red" />
+            {['department', 'admin'].includes(user?.role) && <StatCard title="Overdue" value={stats.overdue || 0} change="" icon={Clock3} tone="red" />}
           </section>
 
           <section className="dashboard-grid">
@@ -316,7 +495,7 @@ function App() {
           <section className="card complaints-card">
             <div className="card-header">
               <div><h2>{user?.role === 'department' ? `${user.department} complaint queue` : 'Recent complaints'}</h2><p>{user?.role === 'department' ? 'Assigned reports and the latest student-facing updates' : 'Live activity from your campus'}</p></div>
-              {complaints.length > 0 && <button className="link-button">View all <ArrowUpRight size={15} /></button>}
+              {complaints.length > 0 && <button className="link-button" onClick={() => navigateTo(user?.role === 'department' ? 'Departments' : 'My Complaints')}>View all <ArrowUpRight size={15} /></button>}
             </div>
             {complaints.length === 0 ? (
               <div className="empty-state">
@@ -325,6 +504,7 @@ function App() {
                 <p>New reports will appear here in real time.</p>
               </div>
             ) : (
+              <>
               <div className="table-wrap">
                 <table>
                   <thead><tr><th>Complaint</th><th>Reported</th><th>Location</th><th>Department</th><th>Priority</th><th>Status</th><th>Latest update</th></tr></thead>
@@ -343,6 +523,23 @@ function App() {
                   ))}</tbody>
                 </table>
               </div>
+              <div className="mobile-complaint-cards">
+                {complaints.filter(item =>
+                  `${item.title} ${item.location} ${item.department} ${item.status} ${item.category}`.toLowerCase().includes(searchTerm.toLowerCase())
+                ).map(item => (
+                  <button className="mobile-complaint-card" key={item.id} onClick={() => {
+                    setSelectedComplaintId(item.id)
+                    navigateTo(user?.role === 'department' ? 'Departments' : 'My Complaints')
+                  }}>
+                    <span className="mobile-complaint-card-head"><strong>{item.title}</strong><span className={`status ${item.status.toLowerCase().replaceAll(' ', '-')}`}>{item.status}</span></span>
+                    <span className="mobile-complaint-id">{item.id}</span>
+                    <span className="mobile-complaint-meta">{item.category} · {item.location}</span>
+                    <span className="mobile-complaint-meta">{item.department} · {item.priority} · {formatDateTime(item.createdAt)}</span>
+                    <span className="mobile-complaint-update">{latestComplaintUpdate(item)?.note || 'Waiting for an update'}</span>
+                  </button>
+                ))}
+              </div>
+              </>
             )}
           </section>
           </>
@@ -355,6 +552,12 @@ function App() {
               onReport={() => tokenReady ? setShowReport(true) : setShowAuth(true)}
               onRefresh={loadLiveData}
               onSignIn={() => setShowAuth(true)}
+              onBack={() => navigateTo('Overview')}
+              selectedComplaintId={selectedComplaintId}
+              soundEnabled={soundEnabled}
+              onToggleSound={() => setSoundEnabled(enabled => !enabled)}
+              onEnablePush={enablePushNotifications}
+              pushStatus={pushStatus}
             />
           )}
         </div>
@@ -362,31 +565,116 @@ function App() {
 
       {showReport && <ReportModal onClose={() => setShowReport(false)} onSubmitted={loadLiveData} />}
       {showAuth && <AuthModal onClose={() => setShowAuth(false)} onAuthenticated={handleAuthenticated} />}
+      <nav className="mobile-bottom-nav" aria-label="Primary navigation">
+        <button className={activeNav === 'Overview' ? 'active' : ''} onClick={() => navigateTo('Overview')}><Home size={18}/><span>Home</span></button>
+        <button className={activeNav === 'My Complaints' || activeNav === 'Departments' ? 'active' : ''} onClick={() => navigateTo(user?.role === 'department' ? 'Departments' : 'My Complaints')}><ClipboardList size={18}/><span>{user?.role === 'department' ? 'Queue' : 'Reports'}</span></button>
+        <button onClick={() => tokenReady ? setShowReport(true) : setShowAuth(true)}><Plus size={19}/><span>Report</span></button>
+        <button className={showNotifications ? 'active' : ''} onClick={() => setShowNotifications(!showNotifications)}><Bell size={18}/><span>Alerts</span>{notifications.some(item => !item.read) && <i/>}</button>
+      </nav>
     </div>
   )
 }
 
-function NotificationPanel({ notifications, soundEnabled, onToggleSound, onClose }) {
+function NotificationPanel({ notifications, soundEnabled, onToggleSound, onTest, onEnablePush, onOpen, onAcknowledge, pushStatus, user, onClose }) {
   return (
     <div className="notification-panel">
       <div className="notification-header"><div><strong>Notifications</strong><span>{notifications.filter(item => !item.read).length} unread</span></div><div className="notification-actions"><button aria-label={soundEnabled ? 'Turn off notification sound' : 'Turn on notification sound'} title={soundEnabled ? 'Turn off notification sound' : 'Turn on notification sound'} onClick={onToggleSound}>{soundEnabled ? <Volume2 size={16}/> : <VolumeX size={16}/>}</button><button aria-label="Close notifications" onClick={onClose}><X size={17}/></button></div></div>
+      <div className="notification-preferences"><button onClick={onEnablePush}>Enable push on this device</button><button onClick={onTest}>Test alert</button></div>
+      {pushStatus && <p className="notification-feedback" role="status">{pushStatus}</p>}
       {notifications.length === 0 ? <div className="notification-empty">No notifications yet</div> : notifications.map(item => (
-        <div className="notification-item" key={item.id}><div><CircleDot size={14}/></div><section><strong>{item.title}</strong><p>{item.message}</p><span>{new Date(item.at).toLocaleString()}</span></section></div>
+        <article className={`notification-item priority-${(item.priority || 'Medium').toLowerCase()}`} key={item.id}>
+          <button className="notification-open" onClick={() => onOpen(item)}>
+            <span className="notification-icon"><CircleDot size={14}/></span>
+            <section><strong>{item.title}</strong><p>{item.message}</p><span>{new Date(item.at).toLocaleString()} · {item.deliveryStatus || 'Pending'}</span></section>
+          </button>
+          {item.complaintId && !['Acknowledged', 'Closed'].includes(item.deliveryStatus) && ['department', 'admin'].includes(user?.role) &&
+            ['complaint_assigned', 'department_reminder', 'complaint_escalation'].includes(item.type) &&
+            <button className="notification-acknowledge" onClick={() => onAcknowledge(item)}>Acknowledge</button>}
+        </article>
       ))}
     </div>
   )
 }
 
-function WorkspacePage({ activeNav, complaints, stats, user, onReport, onRefresh, onSignIn }) {
+function NotificationSettings({ user: savedUser, soundEnabled, onToggleSound, onEnablePush, pushStatus }) {
+  const [phone, setPhone] = useState(savedUser.phone || '')
+  const [smsEnabled, setSmsEnabled] = useState(savedUser.notificationPreferences?.smsEnabled === true)
+  const [pushEnabled, setPushEnabled] = useState(savedUser.notificationPreferences?.pushEnabled !== false)
+  const [saveMessage, setSaveMessage] = useState('')
+  const [saving, setSaving] = useState(false)
+
+  async function saveSmsPreference(event) {
+    event.preventDefault()
+    setSaving(true)
+    setSaveMessage('')
+    try {
+      await api('/api/notifications/preferences', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ phone, smsEnabled, pushEnabled }),
+      })
+      const user = JSON.parse(localStorage.getItem('campusmind_user') || '{}')
+      localStorage.setItem('campusmind_user', JSON.stringify({
+        ...user,
+        phone,
+        notificationPreferences: { ...user.notificationPreferences, smsEnabled, pushEnabled },
+      }))
+      setSaveMessage('Notification preferences saved.')
+    } catch (error) {
+      setSaveMessage(error.message)
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  return (
+    <section className="notification-settings">
+      <h3>Notification preferences</h3>
+      <div className="preference-row"><span>In-app alert sound</span><button type="button" className="compact-button" onClick={onToggleSound}>{soundEnabled ? 'Enabled' : 'Disabled'}</button></div>
+      <div className="preference-row"><span>Push notifications</span><button type="button" className="compact-button" onClick={onEnablePush}>Enable on this device</button></div>
+      <label className="sms-consent"><input type="checkbox" checked={pushEnabled} onChange={event => setPushEnabled(event.target.checked)} /> Allow push notifications to registered devices</label>
+      <form onSubmit={saveSmsPreference}>
+        <label>SMS phone number<input type="tel" inputMode="tel" autoComplete="tel" placeholder="+15551234567" value={phone} onChange={event => setPhone(event.target.value)} /></label>
+        <label className="sms-consent"><input type="checkbox" checked={smsEnabled} onChange={event => setSmsEnabled(event.target.checked)} /> Send SMS fallback alerts to this number</label>
+        <button type="submit" className="compact-button" disabled={saving}>{saving ? 'Saving…' : 'Save notification preferences'}</button>
+      </form>
+      {(pushStatus || saveMessage) && <p className="notification-feedback" role="status">{saveMessage || pushStatus}</p>}
+      <p className="settings-note">SMS is sent only with your opt-in and when the SMS gateway is configured. Carrier rates may apply.</p>
+    </section>
+  )
+}
+
+function WorkspacePage({ activeNav, complaints, stats, user, onReport, onRefresh, onSignIn, onBack, selectedComplaintId, soundEnabled, onToggleSound, onEnablePush, pushStatus }) {
   const [status, setStatus] = useState('')
   const [statusNote, setStatusNote] = useState('')
   const [statusError, setStatusError] = useState('')
   const [statusNotice, setStatusNotice] = useState('')
+  const [statusEvidence, setStatusEvidence] = useState([])
   const [answer, setAnswer] = useState('')
   const [selectedComplaint, setSelectedComplaint] = useState('')
   const [agentData, setAgentData] = useState({ agents: [], executions: [] })
   const [agentError, setAgentError] = useState('')
   const [asking, setAsking] = useState(false)
+  const [staff, setStaff] = useState([])
+  const [assignmentError, setAssignmentError] = useState('')
+  const [queueFilter, setQueueFilter] = useState('All')
+
+  useEffect(() => {
+    if (selectedComplaintId) setSelectedComplaint(selectedComplaintId)
+  }, [selectedComplaintId])
+
+  useEffect(() => {
+    if (!selectedComplaintId) return
+    const targetId = activeNav === 'Departments' ? `complaint-${selectedComplaintId}` : `student-complaint-${selectedComplaintId}`
+    document.getElementById(targetId)?.scrollIntoView({ behavior: 'smooth', block: 'center' })
+  }, [activeNav, selectedComplaintId])
+
+  useEffect(() => {
+    if (activeNav !== 'Departments' || user?.role !== 'department') return
+    api('/api/department/staff')
+      .then(data => setStaff(data.staff))
+      .catch(error => setAssignmentError(error.message))
+  }, [activeNav, user])
 
   useEffect(() => {
     if (activeNav !== 'AI Insights' || !user) return
@@ -409,15 +697,35 @@ function WorkspacePage({ activeNav, complaints, stats, user, onReport, onRefresh
     try {
       await api(`/api/complaints/${item.id}/status`, {
         method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ status, note: statusNote }),
+        body: (() => {
+          const form = new FormData()
+          form.append('status', status)
+          form.append('note', statusNote)
+          statusEvidence.forEach(file => form.append('evidence', file))
+          return form
+        })(),
       })
       setStatusNote('')
       setStatus('')
+      setStatusEvidence([])
       setStatusNotice('Update published. The student has been notified.')
       await onRefresh()
     } catch (error) {
       setStatusError(error.message)
+    }
+  }
+
+  async function assignStaff(item, staffId) {
+    setAssignmentError('')
+    try {
+      await api(`/api/complaints/${item.id}/assignee`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ staffId }),
+      })
+      await onRefresh()
+    } catch (error) {
+      setAssignmentError(error.message)
     }
   }
 
@@ -463,10 +771,18 @@ function WorkspacePage({ activeNav, complaints, stats, user, onReport, onRefresh
   }
 
   const selectedComplaintData = complaints.find(item => item.id === selectedComplaint)
+  const visibleQueueComplaints = complaints.filter(item => {
+    if (queueFilter === 'Overdue') return item.departmentResponseDueAt && new Date(item.departmentResponseDueAt) <= new Date() && !item.departmentAcknowledgedAt && item.status !== 'Closed'
+    if (queueFilter === 'In Progress') return item.status === 'In Progress'
+    if (queueFilter === 'Resolved') return ['Closed', 'Awaiting Student Confirmation'].includes(item.status)
+    if (queueFilter === 'New') return item.status === 'Assigned' && !item.departmentFirstResponseAt
+    if (queueFilter === 'Pending') return ['Submitted', 'Needs Department Review', 'Reopened'].includes(item.status)
+    return true
+  })
 
   return (
     <div className="workspace-page">
-      <div className="workspace-heading"><div><p className="eyebrow">CAMPUS WORKSPACE</p><h1>{activeNav === 'Departments' && user?.role === 'department' ? `${user.department} Department Workspace` : titleMap[activeNav] || activeNav}</h1></div>{['My Complaints','Campus Map','Departments'].includes(activeNav) && <button className="primary-button workspace-action" onClick={onReport}><Plus size={17}/>Report problem</button>}</div>
+      <div className="workspace-heading">{activeNav !== 'Overview' && <button className="workspace-back" onClick={onBack}><ArrowLeft size={16}/>Back</button>}<div><p className="eyebrow">CAMPUS WORKSPACE</p><h1>{activeNav === 'Departments' && user?.role === 'department' ? `${user.department} Department Workspace` : titleMap[activeNav] || activeNav}</h1></div>{['My Complaints','Campus Map','Departments'].includes(activeNav) && <button className="primary-button workspace-action" onClick={onReport}><Plus size={17}/>Report problem</button>}</div>
 
       {activeNav === 'My Complaints' && (
         <div className="card complaints-card">
@@ -477,7 +793,7 @@ function WorkspacePage({ activeNav, complaints, stats, user, onReport, onRefresh
               {complaints.map(item => {
                 const update = latestComplaintUpdate(item)
                 return (
-                  <article className="student-complaint" key={item.id}>
+                  <article className={`student-complaint ${selectedComplaintId === item.id ? 'selected-complaint' : ''}`} id={`student-complaint-${item.id}`} key={item.id}>
                     <div className="student-complaint-heading">
                       <div><h2>{item.title}</h2><span>{item.id}</span></div>
                       <span className={`status ${item.status.toLowerCase().replaceAll(' ', '-')}`}>{item.status}</span>
@@ -486,7 +802,11 @@ function WorkspacePage({ activeNav, complaints, stats, user, onReport, onRefresh
                       <div><span>Reported</span><strong>{formatDateTime(item.createdAt)}</strong></div>
                       <div><span>Location</span><strong>{item.location}</strong></div>
                       <div><span>Department</span><strong>{item.department}</strong></div>
+                      <div><span>Category</span><strong>{item.category}</strong></div>
+                      <div><span>Priority</span><strong>{item.priority}</strong></div>
                     </div>
+                    <p className="complaint-description">{item.description}</p>
+                    {item.evidence?.length > 0 && <div className="evidence-gallery">{item.evidence.map(path => <a href={path} target="_blank" rel="noreferrer" key={path}>View attachment</a>)}</div>}
                     <div className="student-latest-update">
                       <div className="student-update-icon"><Clock3 size={16}/></div>
                       <div>
@@ -564,22 +884,51 @@ function WorkspacePage({ activeNav, complaints, stats, user, onReport, onRefresh
             {complaints.length === 0 ? (
               <div className="empty-state"><div><ClipboardList size={24}/></div><strong>No assigned complaints</strong><p>New reports routed to your department will appear here.</p></div>
             ) : (
+              <>
+              <div className="queue-filters" aria-label="Filter department queue">
+                {['All', 'New', 'Pending', 'In Progress', 'Resolved', 'Overdue'].map(filter => <button key={filter} className={queueFilter === filter ? 'active' : ''} onClick={() => setQueueFilter(filter)}>{filter}{filter === 'Overdue' && stats.overdue > 0 ? ` (${stats.overdue})` : ''}</button>)}
+              </div>
               <div className="department-queue-list">
-                {complaints.map(item => {
+                {visibleQueueComplaints.length === 0 && <div className="empty-state"><div><ClipboardList size={24}/></div><strong>No complaints in this filter</strong><p>Choose another queue filter to see assigned work.</p></div>}
+                {visibleQueueComplaints.map(item => {
                   const update = latestComplaintUpdate(item)
                   return (
-                    <article className="department-queue-item" key={item.id}>
+                    <article className={`department-queue-item ${selectedComplaintId === item.id ? 'selected-complaint' : ''}`} id={`complaint-${item.id}`} key={item.id}>
                       <div className="department-queue-title"><div><strong>{item.title}</strong><span>{item.id}</span></div><span className={`status ${item.status.toLowerCase().replaceAll(' ', '-')}`}>{item.status}</span></div>
                       <div className="department-queue-details">
                         <span><strong>Reported</strong>{formatDateTime(item.createdAt)}</span>
                         <span><strong>Location</strong>{item.location}</span>
+                        <span><strong>Category</strong>{item.category}</span>
                         <span><strong>Priority</strong>{item.priority}</span>
+                        <span><strong>Responsible department</strong>{item.department}</span>
+                        {item.departmentResponseDueAt && <span className={new Date(item.departmentResponseDueAt) < new Date() && !item.departmentAcknowledgedAt ? 'overdue-detail' : ''}><strong>Response due</strong>{formatDateTime(item.departmentResponseDueAt)}</span>}
                       </div>
                       <div className="department-queue-update"><Clock3 size={15}/><span><strong>Latest update: {update?.status || item.status}</strong><small>{update?.note || 'Add an update note when changing this complaint.'}</small><small>{formatDateTime(update?.at || item.updatedAt)}</small></span></div>
+                      {!item.departmentAcknowledgedAt && <button className="compact-button acknowledge-complaint" onClick={async () => {
+                        try {
+                          await api(`/api/complaints/${item.id}/acknowledge`, { method: 'PATCH' })
+                          await onRefresh()
+                        } catch (error) {
+                          setAssignmentError(error.message)
+                        }
+                      }}>Acknowledge complaint</button>}
+                      <details className="complaint-more" open={selectedComplaintId === item.id}>
+                        <summary>Review details and assign staff</summary>
+                        <p>{item.description}</p>
+                        {item.evidence?.length > 0 && <div className="evidence-gallery">{item.evidence.map(path => <a href={path} target="_blank" rel="noreferrer" key={path}>View image evidence</a>)}</div>}
+                        <label>Assigned staff
+                          <select value={item.assignedStaffId || ''} onChange={event => assignStaff(item, event.target.value)}>
+                            <option value="">Unassigned</option>
+                            {staff.map(person => <option value={person.id} key={person.id}>{person.name} ({person.role})</option>)}
+                          </select>
+                        </label>
+                        {assignmentError && <p className="form-error">{assignmentError}</p>}
+                      </details>
                     </article>
                   )
                 })}
               </div>
+              </>
             )}
           </section>
         ) : (
@@ -610,13 +959,14 @@ function WorkspacePage({ activeNav, complaints, stats, user, onReport, onRefresh
           <label className="status-manager-note">Update for the student
             <textarea value={statusNote} onChange={event => { setStatusNote(event.target.value); setStatusError(''); setStatusNotice('') }} placeholder="Explain what has been checked, what is being done, or what happens next." rows="3" />
           </label>
+          <label className="status-evidence-upload">Resolution images<input type="file" accept="image/jpeg,image/png,image/webp" multiple onChange={event => setStatusEvidence(Array.from(event.target.files || []).slice(0, 5))}/></label>
           <button className="primary-button status-publish-button" disabled={!selectedComplaint || !status || !statusNote.trim()} onClick={() => updateStatus(selectedComplaintData)}>Publish update</button>
           {statusError && <p className="form-error status-feedback">{statusError}</p>}
           {statusNotice && <p className="status-success status-feedback">{statusNotice}</p>}
         </section>
       )}
 
-      {activeNav === 'Settings' && <div className="card settings-card"><h2>Profile & preferences</h2>{user ? <div><p><strong>Name:</strong> {user.name}</p><p><strong>Email:</strong> {user.email}</p><p><strong>Role:</strong> {user.role}</p>{user.department && <p><strong>Department:</strong> {user.department}</p>}</div> : <p>Please sign in to manage profile settings.</p>}</div>}
+      {activeNav === 'Settings' && <div className="card settings-card"><h2>Profile & preferences</h2>{user ? <><div><p><strong>Name:</strong> {user.name}</p><p><strong>Email:</strong> {user.email}</p><p><strong>Role:</strong> {user.role}</p>{user.department && <p><strong>Department:</strong> {user.department}</p>}</div><NotificationSettings user={user} soundEnabled={soundEnabled} onToggleSound={onToggleSound} onEnablePush={onEnablePush} pushStatus={pushStatus}/></> : <p>Please sign in to manage profile settings.</p>}</div>}
       {activeNav === 'Help & Support' && <div className="card settings-card"><h2>Help & Support</h2><p>Use “Report a Problem” to submit a complaint. Authentication is required to preserve ownership and authorized status updates.</p><button className="compact-button" onClick={onSignIn}>Open sign-in</button></div>}
     </div>
   )
@@ -635,8 +985,11 @@ function StatCard({ title, value, icon: Icon, tone }) {
 function ReportModal({ onClose, onSubmitted }) {
   const [description, setDescription] = useState('')
   const [department, setDepartment] = useState('AI recommended')
+  const [category, setCategory] = useState('AI recommended')
   const [location, setLocation] = useState('Block 1')
   const [priority, setPriority] = useState('AI recommended')
+  const [evidence, setEvidence] = useState([])
+  const [submittedComplaintId, setSubmittedComplaintId] = useState('')
   const [error, setError] = useState('')
   const [submitting, setSubmitting] = useState(false)
 
@@ -652,9 +1005,11 @@ function ReportModal({ onClose, onSubmitted }) {
       form.append('location', location)
       form.append('department', department)
       form.append('priority', priority)
-      await api('/api/complaints', { method: 'POST', body: form })
+      form.append('category', category)
+      evidence.forEach(file => form.append('evidence', file))
+      const result = await api('/api/complaints', { method: 'POST', body: form })
       await onSubmitted()
-      onClose()
+      setSubmittedComplaintId(result.complaint.id)
     } catch (requestError) {
       setError(requestError.message)
     } finally {
@@ -666,15 +1021,22 @@ function ReportModal({ onClose, onSubmitted }) {
     <div className="modal-backdrop" onMouseDown={onClose}>
       <form className="modal" onMouseDown={event => event.stopPropagation()} onSubmit={submit}>
         <div className="modal-header"><div><p className="eyebrow">NEW REQUEST</p><h2>Report a campus problem</h2></div><button type="button" onClick={onClose}><X size={20}/></button></div>
+        {submittedComplaintId ? (
+          <div className="submission-confirmation" role="status"><CheckCircle2 size={30}/><h3>Complaint submitted</h3><p>Your tracking ID is <strong>{submittedComplaintId}</strong>. You can follow updates in My Complaints.</p><button type="button" className="primary-button" onClick={onClose}>Done</button></div>
+        ) : <>
         <label>Problem description<textarea rows="4" value={description} onChange={event => setDescription(event.target.value)} placeholder="Describe what happened and where it occurred..." /></label>
         <div className="form-grid">
+          <label>Category<select value={category} onChange={event => setCategory(event.target.value)}><option>AI recommended</option>{categories.map(item => <option key={item}>{item}</option>)}</select></label>
           <label>Department<select value={department} onChange={event => setDepartment(event.target.value)}><option>AI recommended</option>{departments.map(item => <option key={item.name}>{item.name}</option>)}</select></label>
           <label>Priority<select value={priority} onChange={event => setPriority(event.target.value)}><option>AI recommended</option><option>Critical</option><option>High</option><option>Medium</option><option>Low</option></select></label>
           <label>Location<select value={location} onChange={event => setLocation(event.target.value)}>{locations.map(item => <option key={item}>{item}</option>)}</select></label>
-          <label>Room / Area<input placeholder="e.g. Room 204" /></label>
+          <label>Room / Area<input type="text" placeholder="e.g. Room 204" /></label>
         </div>
+        <label className="evidence-upload">Image evidence (up to 5 images)<input type="file" accept="image/jpeg,image/png,image/webp" multiple onChange={event => setEvidence(Array.from(event.target.files || []).slice(0, 5))}/></label>
+        {evidence.length > 0 && <p className="selected-files">{evidence.map(file => file.name).join(', ')}</p>}
         {error && <p className="form-error">{error}</p>}
         <div className="modal-actions"><button type="button" className="cancel-button" onClick={onClose}>Cancel</button><button type="submit" className="primary-button" disabled={submitting}>{submitting ? 'Submitting...' : 'Submit complaint'}</button></div>
+        </>}
       </form>
     </div>
   )
@@ -685,8 +1047,6 @@ function AuthModal({ onClose, onAuthenticated }) {
   const [name, setName] = useState('')
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
-  const [role, setRole] = useState('student')
-  const [department, setDepartment] = useState('CSE')
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
 
@@ -698,7 +1058,7 @@ function AuthModal({ onClose, onAuthenticated }) {
       const path = mode === 'login' ? '/api/auth/login' : '/api/auth/register'
       const body = mode === 'login'
         ? { email, password }
-        : { name, email, password, role, department }
+        : { name, email, password, role: 'student' }
       const auth = await fetch(path, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -734,20 +1094,10 @@ function AuthModal({ onClose, onAuthenticated }) {
         <form className="auth-modal" onSubmit={submit}>
           <p className="eyebrow">{mode === 'login' ? 'CAMPUS PORTAL' : 'NEW ACCOUNT'}</p>
           <h2>{mode === 'login' ? 'Welcome back' : 'Create your account'}</h2>
-          <p className="auth-description">{mode === 'login' ? 'Choose your workspace and sign in.' : 'Register for the role assigned to you.'}</p>
-          {mode === 'register' && (
-            <div className="role-picker">
-              {[['student','Student'],['faculty','Faculty'],['department','Department'],['admin','Admin']].map(([value,label]) => (
-                <button type="button" key={value} className={role === value ? 'selected' : ''} onClick={() => setRole(value)}>{label}</button>
-              ))}
-            </div>
-          )}
+          <p className="auth-description">{mode === 'login' ? 'Sign in to your existing workspace.' : 'Create a student account. Staff accounts are provisioned by an administrator.'}</p>
           {mode === 'register' && <label>Full name<input value={name} onChange={event => setName(event.target.value)} required placeholder="Enter your name" /></label>}
           <label>Email address<input type="email" value={email} onChange={event => setEmail(event.target.value)} required placeholder="name@college.edu" /></label>
           <label>Password<input type="password" value={password} onChange={event => setPassword(event.target.value)} required minLength="6" placeholder="Minimum 6 characters" /></label>
-          {mode === 'register' && ['faculty', 'department'].includes(role) && (
-            <label>Department<select value={department} onChange={event => setDepartment(event.target.value)}>{departments.map(item => <option key={item.name}>{item.name}</option>)}</select></label>
-          )}
           {error && <p className="form-error">{error}</p>}
           <button className="primary-button auth-submit" type="submit" disabled={busy}>{busy ? 'Please wait...' : mode === 'login' ? 'Sign in' : 'Create account'}</button>
           <button type="button" className="auth-switch" onClick={() => { setMode(mode === 'login' ? 'register' : 'login'); setError('') }}>
