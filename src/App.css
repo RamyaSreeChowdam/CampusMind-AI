@@ -538,3 +538,167 @@ td{color:#596277}
 @media(prefers-reduced-motion:reduce){
   .campus-hero,.stat-card,.location-card,.nav-item,.card,.notification-toast{animation:none!important;transition:none!important}
 }
+
+/* Shared responsive typography */
+.app-shell {
+  font-family:var(--font-body);
+  font-size:14.5px;
+  line-height:1.5;
+  font-weight:400;
+  -webkit-font-smoothing:antialiased;
+}
+.app-shell h1,.app-shell h2,.app-shell h3,.app-shell h4,.app-shell h5,.app-shell h6 {
+  font-family:var(--font-heading);
+  color:#18213a;
+  font-weight:700;
+  line-height:1.3;
+  overflow-wrap:anywhere;
+}
+.app-shell h1 { font-size:28px; letter-spacing:-.7px; }
+.app-shell h2 { font-size:20px; letter-spacing:-.35px; }
+.app-shell h3 { font-size:16px; letter-spacing:-.15px; }
+.app-shell p { line-height:1.55; }
+.app-shell small,.app-shell time { font-size:12px; line-height:1.45; }
+.app-shell button,.app-shell input,.app-shell textarea,.app-shell select {
+  font-family:var(--font-body);
+  line-height:1.4;
+}
+.app-shell button:not(.icon-button):not(.menu-button):not(.mobile-bottom-nav button) {
+  font-size:14px;
+  font-weight:600;
+}
+.nav-item { font-size:14px; font-weight:500; white-space:nowrap; }
+.nav-item span { min-width:0; overflow:hidden; text-overflow:ellipsis; }
+.search-box input,.modal input,.modal textarea,.modal select,.auth-modal input,.auth-modal select,
+.status-manager select,.status-manager-note textarea,.complaint-more select,
+.complaint-more label,.notification-settings form>label:first-child {
+  font-size:14px;
+}
+.modal label,.auth-modal label,.status-manager label { font-size:13px; line-height:1.45; }
+.stat-main strong,.analytics-number strong,.department-metrics strong,.ai-facts>strong {
+  font-family:var(--font-heading);
+  font-size:30px;
+  font-weight:700;
+  line-height:1.15;
+  letter-spacing:-.6px;
+  font-variant-numeric:tabular-nums;
+}
+.stat-main p,.eyebrow,.nav-label,.student-complaint-details span,
+.department-queue-details strong,.table-update span,.reported-time,
+.agent-section-header p,.notification-feedback,.settings-note {
+  font-size:12px;
+  line-height:1.45;
+}
+.app-shell th { font-size:12px; }
+.app-shell td { font-size:14px; }
+.department-overview strong { font-size:14px; }
+.chart-empty { font-size:14px; }
+.agent-section-header h2,.status-manager-heading h2 { font-size:20px; }
+.campus-hero-kicker,.campus-hero-foot,.campus-hero-tags span { font-size:12px; }
+.campus-crest { font-size:12px; }
+.campus-hero-tags span { letter-spacing:.35px; }
+.card-header h2,.complaints-card>.card-header h2,.analytics-card h2,
+.student-complaint-heading h2,.agent-runs h3,.agent-section-header h2,
+.status-manager-heading h2,.settings-card h2,.ai-chat .card-header h2,
+.ai-facts h2,.department-queue h2 {
+  font-family:var(--font-heading);
+  font-size:16px;
+  line-height:1.35;
+  letter-spacing:-.2px;
+}
+.card-header p,.settings-card p,.assistant-answer,.student-latest-update p,
+.department-queue-details>span,.department-queue-update small,.status-manager-heading p,
+.auth-modal>p,.location-card p,.insight-disclaimer {
+  font-size:14px;
+  line-height:1.55;
+}
+.complaint-name strong,.department-queue-title strong,.student-update-heading strong,
+.table-update strong,.agent-card>strong,.profile strong,.top-profile-copy strong {
+  font-size:14px;
+  line-height:1.4;
+}
+.complaint-name span,.student-complaint-heading>div>span,.department-queue-title>div>span,
+.student-latest-update>div>span,.student-update-heading time,.notification-item span,
+.notification-item p,.location-stats span,.nav-item b,.status,.priority,.database-live {
+  font-size:12px;
+  line-height:1.4;
+}
+.top-profile-copy small,.profile span,.department-metrics span,.notification-header span,
+.notification-empty,.form-error,.database-warning,.agent-card>p,.agent-card small {
+  font-size:12px;
+  line-height:1.45;
+}
+.legend,.bar-row,.category-list div,.department-overview div,.department-card-head,
+.notification-item strong,.notification-toast>span,.notification-toast small,
+.assistant-prompts button,.compact-button,.queue-filters button,.notification-preferences button,
+.notification-acknowledge,.install-button,.select-button,.link-button,.verify-actions button,
+.student-complaint .verify-actions>span,.student-complaint .verify-actions button {
+  font-size:13px;
+  line-height:1.4;
+}
+.campus-hero h1 {
+  max-width:620px;
+  font-size:28px;
+  line-height:1.2;
+  letter-spacing:-.75px;
+  text-wrap:balance;
+}
+.workspace-heading h1 { font-size:28px; line-height:1.2; }
+.location-card>div>strong { font-family:var(--font-heading); font-size:16px; line-height:1.3; }
+.top-profile-copy strong,.complaint-name strong,.student-complaint-heading h2,
+.department-queue-title strong,.notification-item strong,.location-card>div>strong {
+  overflow-wrap:anywhere;
+}
+.top-profile-copy strong,.nav-item span { white-space:nowrap; }
+.department-queue-details>span,.student-complaint-details strong,.assistant-answer,
+.notification-item p,.notification-toast>span,.status-manager-heading p {
+  overflow-wrap:anywhere;
+}
+.student-complaint-details span,.department-queue-details strong { font-size:12px; }
+.student-complaint-details strong,.department-queue-details>span { font-size:14px; }
+.notification-toast small,.student-latest-update>div>span { font-size:12px; }
+.top-profile-copy small,.profile span,.department-metrics span { font-size:12px; }
+.status-manager-heading h2 { line-height:1.35; }
+.auth-page {
+  font-family:var(--font-body);
+  font-size:14.5px;
+  line-height:1.5;
+}
+.auth-page h1,.auth-page h2,.auth-page h3 {
+  font-family:var(--font-heading);
+  color:#18213a;
+  font-weight:700;
+  line-height:1.3;
+}
+.auth-page h1 { font-size:28px; }
+.auth-side-copy h1 { font-size:28px; line-height:1.2; letter-spacing:-.5px; }
+.auth-page h2 { font-size:20px; }
+.auth-page p,.auth-page>span { font-size:14px; line-height:1.55; }
+.auth-page label { font-size:13px; }
+.auth-page input,.auth-page select,.auth-page button { font-family:var(--font-body); font-size:14px; }
+.role-picker button { white-space:nowrap; }
+@media(max-width:760px) {
+  .app-shell { font-size:14px; line-height:1.5; }
+  .app-shell h1 { font-size:23px; letter-spacing:-.45px; }
+  .app-shell h2 { font-size:18px; letter-spacing:-.25px; }
+  .app-shell h3 { font-size:15px; }
+  .auth-page { font-size:14px; }
+  .auth-page h1 { font-size:23px; }
+  .auth-side-copy h1 { font-size:23px; }
+  .auth-page h2,.agent-section-header h2,.status-manager-heading h2 { font-size:18px; }
+  .workspace-heading h1 { font-size:23px; }
+  .campus-hero h1 { font-size:23px; line-height:1.25; }
+  .stat-main strong,.analytics-number strong,.department-metrics strong,.ai-facts>strong {
+    font-size:26px;
+  }
+  .nav-item,.mobile-bottom-nav button { font-size:14px; }
+  .card-header h2,.complaints-card>.card-header h2,.analytics-card h2,
+  .student-complaint-heading h2,.agent-runs h3,.agent-section-header h2,
+  .status-manager-heading h2,.settings-card h2,.ai-chat .card-header h2,
+  .ai-facts h2,.department-queue h2 { font-size:15px; }
+  .app-shell button:not(.icon-button):not(.menu-button):not(.mobile-bottom-nav button) {
+    font-size:14px;
+  }
+  .auth-page h3 { font-size:15px; }
+  .mobile-complaint-card-head>strong,.notification-toast strong { font-size:14px; }
+}

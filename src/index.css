@@ -1,8 +1,10 @@
 @import url('https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Manrope:wght@600;700&display=swap');
 
 :root { font-family:'DM Sans',sans-serif; color:#18213a; background:#f6f7fb; font-synthesis:none; text-rendering:optimizeLegibility; }
+:root { --font-heading:'Manrope',sans-serif; --font-body:'DM Sans',sans-serif; }
 * { box-sizing:border-box; }
 body { margin:0; min-width:320px; min-height:100vh; }
 button,input,textarea,select { font:inherit; }
 button { cursor:pointer; }
 button:focus-visible,a:focus-visible,input:focus-visible,textarea:focus-visible,select:focus-visible { outline:3px solid rgba(114,89,237,.32); outline-offset:2px; }
+h1,h2,h3,h4,h5,h6 { font-family:var(--font-heading); font-weight:700; }
