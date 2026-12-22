@@ -232,3 +232,15 @@ SMS fallback uses Twilio when configured. Set `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH
 Notification records are queued in MongoDB when delivery providers are unavailable. `Pending` means queued, `Sent` means accepted by a delivery provider, `Delivered` is recorded only after the open web app confirms receipt, and `Read`/`Acknowledged` represent user actions. FCM acceptance alone is not reported as device delivery. Failed eligible sends retry with backoff; device-offline delivery depends on Firebase's push service and device reconnection.
 
 Department response reminders use `DEPARTMENT_RESPONSE_INTERVAL_HOURS` (24 by default). Unacknowledged complaints are escalated to configured admin accounts after `DEPARTMENT_ESCALATION_INTERVAL_HOURS` (48 by default); each escalation is retained in the complaint's escalation history.
+
+## Complaint analysis, evidence, map, and reporting
+
+Complaint analysis uses transparent server-side rules (no external AI service or API key is required). It recommends a category, priority, department, extracted location details, and resolution steps; staff review the recommendations before acting. Similar open reports from the previous 30 days are ranked using description, building/area, and category. Matches are suggestions only and never reject a report. Department staff can link matching reports assigned to their department; administrators can link campus-wide reports.
+
+Evidence uploads accept up to five JPEG, PNG, or WebP images, each no larger than 10 MB. Image previews and removal are available before submission. The API validates image signatures and requires an authorized session and complaint-level access to retrieve evidence, including resolution photographs.
+
+Administrators can open **Campus Map** to print QR codes for configured buildings/facilities, or generate an additional room/laboratory QR by entering its area. QR links prefill the building and area in the report form; users still sign in before submitting. The current campus location list is defined in `src/App.jsx`. Map summaries, date-filtered analytics, monthly trends, workload, and resolution-time metrics are calculated from MongoDB records and do not expose reporter identities.
+
+The complaint activity history records submission, analysis, verification, department assignment and acceptance, work updates, additional-information requests/replies, resolution submission, and final verification/reopening. A department resolution remains pending until the reporter or an authorized administrator verifies it. Existing MongoDB documents remain valid; new `area`, `assignedStaffName`, and `relatedComplaintIds` fields are additive.
+
+No new environment variables are required. Browser push delivery still depends on Firebase setup, granted browser permission, device settings, and internet connectivity. The server queues eligible notifications and retries provider failures; push acceptance does not guarantee immediate device delivery.

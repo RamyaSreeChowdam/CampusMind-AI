@@ -41,7 +41,7 @@ fs.mkdirSync(uploadDir, { recursive: true })
 const allowedImageTypes = new Set(['image/jpeg', 'image/png', 'image/webp'])
 const upload = multer({
   dest: uploadDir,
-  limits: { fileSize: 10 * 1024 * 1024, files: 5 },
+  limits: { fileSize: 10 * 1024 * 1024, files: 5, fields: 20, fieldSize: 16 * 1024 },
   fileFilter(req, file, callback) {
     if (!allowedImageTypes.has(file.mimetype)) {
       const error = new Error('Evidence must be a JPEG, PNG, or WebP image')
@@ -85,6 +85,7 @@ const complaintSchema = new Schema({
   title: { type: String, required: true, trim: true },
   description: { type: String, required: true, trim: true },
   location: { type: String, required: true, trim: true },
+  area: { type: String, trim: true, default: '' },
   category: { type: String, default: 'General' },
   department: { type: String, default: 'Unassigned', index: true },
   requestedDepartment: String,
@@ -96,6 +97,8 @@ const complaintSchema = new Schema({
   departmentAcknowledgedAt: Date,
   departmentAcknowledgedBy: String,
   assignedStaffId: { type: Schema.Types.ObjectId, ref: 'CampusUser', default: null },
+  assignedStaffName: { type: String, default: '' },
+  relatedComplaintIds: { type: [String], default: [] },
   escalationHistory: [{
     level: { type: String, required: true },
     at: { type: Date, default: Date.now },
@@ -194,7 +197,25 @@ mongoose.connection.on('disconnected', () => {
 void connectMongo()
 
 const DEPARTMENTS = ['CSE', 'CSE (AI & ML)', 'ECE', 'EEE', 'Data Science']
-const CATEGORIES = ['General campus issue', 'Network connectivity', 'Water and sanitation', 'Classroom technology', 'Electronics and lab equipment', 'Electrical equipment', 'Campus facilities']
+const CATEGORIES = [
+  'Electrical issues',
+  'Water supply',
+  'Internet and Wi-Fi',
+  'Classroom equipment',
+  'Laboratory equipment',
+  'Cleanliness',
+  'Infrastructure',
+  'Other maintenance issues',
+]
+const LEGACY_CATEGORIES = [
+  'General campus issue',
+  'Network connectivity',
+  'Water and sanitation',
+  'Classroom technology',
+  'Electronics and lab equipment',
+  'Electrical equipment',
+  'Campus facilities',
+]
 const AGENT_NAMES = [
   'Complaint Analysis Agent',
   'Verification Agent',
@@ -590,6 +611,31 @@ function complaintView(complaint) {
   return { ...complaint.toObject(), id: complaint.complaintId }
 }
 
+async function recordDepartmentAcknowledgement(complaint, user) {
+  if (complaint.departmentAcknowledgedAt) return false
+  const now = new Date()
+  complaint.departmentAcknowledgedAt = now
+  complaint.departmentAcknowledgedBy = user.sub
+  complaint.departmentFirstResponseAt ||= now
+  complaint.timeline.push({
+    status: 'Accepted by Department',
+    at: now,
+    note: 'The department accepted responsibility for this complaint.',
+    actorId: user.sub,
+    actorName: user.name,
+  })
+  await complaint.save()
+  const reporter = await User.findById(complaint.reporterId).select('_id organizationId').lean()
+  if (reporter) await createNotification(reporter, complaint, {
+    type: 'complaint_accepted',
+    dedupeId: String(now.getTime()),
+    title: 'Department accepted your complaint',
+    message: `${complaint.complaintId} was accepted by ${complaint.department}.`,
+  })
+  broadcast('complaint-updated', complaint)
+  return true
+}
+
 async function validateImageUploads(files) {
   const invalidFiles = []
   for (const file of files) {
@@ -618,16 +664,49 @@ async function validateImageUploads(files) {
   return true
 }
 
+async function removeUnattachedUploads(files) {
+  await Promise.all(files.map(async file => {
+    try {
+      await fs.promises.unlink(file.path)
+    } catch (error) {
+      if (error.code !== 'ENOENT') console.error(`Unable to remove unattached evidence file: ${error.message}`)
+    }
+  }))
+}
+
 app.get('/api/evidence/:filename', auth, async (req, res, next) => {
   try {
     const filename = path.basename(req.params.filename)
     if (filename !== req.params.filename) return res.status(400).json({ error: 'Invalid evidence path' })
     const complaint = await Complaint.findOne({
-      evidence: `/api/evidence/${filename}`,
+      $or: [
+        { evidence: `/api/evidence/${filename}` },
+        { 'timeline.evidence': `/api/evidence/${filename}` },
+      ],
       ...complaintScope(req.user),
     }).select('_id')
     if (!complaint) return res.status(404).json({ error: 'Evidence not found' })
-    res.sendFile(path.join(uploadDir, filename), error => {
+    const imagePath = path.join(uploadDir, filename)
+    const handle = await fs.promises.open(imagePath, 'r')
+    const header = Buffer.alloc(12)
+    try {
+      await handle.read(header, 0, header.length, 0)
+    } finally {
+      await handle.close()
+    }
+    const mimeType = header.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]))
+      ? 'image/png'
+      : header[0] === 0xff && header[1] === 0xd8 && header[2] === 0xff
+        ? 'image/jpeg'
+        : header.toString('ascii', 0, 4) === 'RIFF' && header.toString('ascii', 8, 12) === 'WEBP'
+          ? 'image/webp'
+          : null
+    if (!mimeType) return res.status(404).json({ error: 'Evidence not found' })
+    res.setHeader('Content-Type', mimeType)
+    res.setHeader('Content-Disposition', 'inline')
+    res.setHeader('Cache-Control', 'private, no-store')
+    res.setHeader('X-Content-Type-Options', 'nosniff')
+    res.sendFile(imagePath, error => {
       if (error) next(error)
     })
   } catch (error) {
@@ -639,6 +718,55 @@ app.get('/api/complaints', auth, async (req, res, next) => {
   try {
     const complaints = await Complaint.find(complaintScope(req.user)).sort({ createdAt: -1 }).limit(200)
     res.json({ complaints: complaints.map(complaintView) })
+  } catch (error) {
+    next(error)
+  }
+})
+
+app.get('/api/map', auth, async (req, res, next) => {
+  try {
+    const [data] = await Complaint.aggregate([
+      { $match: { organizationId: req.user.organizationId } },
+      {
+        $facet: {
+          totals: [
+            { $group: { _id: '$location', total: { $sum: 1 }, active: { $sum: { $cond: [{ $eq: ['$status', 'Closed'] }, 0, 1] } } } },
+          ],
+          statuses: [
+            { $group: { _id: { location: '$location', status: '$status' }, count: { $sum: 1 } } },
+          ],
+          categories: [
+            { $group: { _id: { location: '$location', category: '$category' }, count: { $sum: 1 } } },
+          ],
+          categoryStatuses: [
+            { $group: { _id: { location: '$location', category: '$category', status: '$status' }, count: { $sum: 1 } } },
+          ],
+        },
+      },
+    ])
+    const locationsByName = new Map((data?.totals || []).map(item => [item._id, {
+      location: item._id,
+      total: item.total,
+      active: item.active,
+      statuses: {},
+      categories: {},
+      categoryStatuses: {},
+    }]))
+    for (const item of data?.statuses || []) {
+      const location = locationsByName.get(item._id.location)
+      if (location) location.statuses[item._id.status] = item.count
+    }
+    for (const item of data?.categories || []) {
+      const location = locationsByName.get(item._id.location)
+      if (location) location.categories[item._id.category] = item.count
+    }
+    for (const item of data?.categoryStatuses || []) {
+      const location = locationsByName.get(item._id.location)
+      if (location) location.categoryStatuses[`${item._id.category}|${item._id.status}`] = item.count
+    }
+    res.json({
+      locations: [...locationsByName.values()].sort((a, b) => a.location.localeCompare(b.location)),
+    })
   } catch (error) {
     next(error)
   }
@@ -656,19 +784,28 @@ app.get('/api/complaints/:id', auth, async (req, res, next) => {
 
 app.post('/api/complaints', auth, upload.array('evidence', 5), async (req, res, next) => {
   let coordinatorExecution
+  let evidenceAttached = false
   try {
     if (!await validateImageUploads(req.files || [])) return res.status(400).json({ error: 'One or more evidence files are not valid images' })
-    const { title, description, location, department = 'AI recommended', priority = 'AI recommended', category = 'AI recommended' } = req.body
+    const { title, description, location, area = '', department = 'AI recommended', priority = 'AI recommended', category = 'AI recommended' } = req.body
     if (!title?.trim() || !description?.trim() || !location?.trim()) {
+      await removeUnattachedUploads(req.files || [])
       return res.status(400).json({ error: 'Title, description, and location are required' })
     }
+    if (title.trim().length > 120 || description.trim().length > 5000 || location.trim().length > 120 || String(area).trim().length > 120) {
+      await removeUnattachedUploads(req.files || [])
+      return res.status(400).json({ error: 'Title, description, location, or room details exceed the allowed length' })
+    }
     if (department !== 'AI recommended' && !DEPARTMENTS.includes(department)) {
+      await removeUnattachedUploads(req.files || [])
       return res.status(400).json({ error: 'Select a valid department or AI recommended routing' })
     }
     if (!['AI recommended', 'Critical', 'High', 'Medium', 'Low'].includes(priority)) {
+      await removeUnattachedUploads(req.files || [])
       return res.status(400).json({ error: 'Select a valid priority' })
     }
-    if (category !== 'AI recommended' && !CATEGORIES.includes(category)) {
+    if (category !== 'AI recommended' && !CATEGORIES.includes(category) && !LEGACY_CATEGORIES.includes(category)) {
+      await removeUnattachedUploads(req.files || [])
       return res.status(400).json({ error: 'Select a valid complaint category' })
     }
 
@@ -678,6 +815,7 @@ app.post('/api/complaints', auth, upload.array('evidence', 5), async (req, res, 
       title: title.trim(),
       description: description.trim(),
       location: location.trim(),
+      area: String(area).trim(),
       department: 'Unassigned',
       requestedDepartment: department,
       priority: priority === 'AI recommended' ? 'Medium' : priority,
@@ -685,8 +823,9 @@ app.post('/api/complaints', auth, upload.array('evidence', 5), async (req, res, 
       reporterId: req.user.sub,
       organizationId: req.user.organizationId,
       evidence: (req.files || []).map(file => `/api/evidence/${path.basename(file.path)}`),
-      timeline: [{ status: 'Complaint submitted', at: now, note: `Submitted by ${req.user.name}`, actorId: req.user.sub, actorName: req.user.name }],
+      timeline: [{ status: 'Submitted', at: now, note: `Submitted by ${req.user.name}`, actorId: req.user.sub, actorName: req.user.name }],
     })
+    evidenceAttached = true
 
     const workflowId = crypto.randomUUID()
     const workflowErrors = []
@@ -743,17 +882,17 @@ app.post('/api/complaints', auth, upload.array('evidence', 5), async (req, res, 
     }
 
     analysis = await run(AGENT_NAMES[0], { title: complaint.title, description: complaint.description, location: complaint.location }, () => analyzeComplaint(complaint, priority))
-    verification = await run(AGENT_NAMES[1], { complaintId: complaint.complaintId, analysis }, () => verifyComplaint(complaint))
+    complaint.category = category === 'AI recommended' ? (analysis.category || 'Other maintenance issues') : category
+    verification = await run(AGENT_NAMES[1], { complaintId: complaint.complaintId, analysis }, () => verifyComplaint(complaint, { ...analysis, category: complaint.category }))
     routing = await run(AGENT_NAMES[2], { requestedDepartment: department, recommendation: analysis.recommendedDepartment }, async () => routeComplaint(complaint, analysis, department))
 
-    complaint.category = category === 'AI recommended' ? (analysis.category || 'General campus issue') : category
     complaint.priority = priority === 'AI recommended' ? (analysis.recommendedPriority || 'Medium') : priority
     complaint.department = routing.department || 'Unassigned'
     complaint.status = routing.department ? 'Assigned' : 'Needs Department Review'
     complaint.timeline.push(
-      { status: 'AI analysis completed', at: new Date(), note: analysis.summary || 'Analysis complete', actorName: 'Complaint Analysis Agent' },
-      { status: 'Duplicate verification completed', at: new Date(), note: verification.summary || 'Verification complete', actorName: 'Verification Agent' },
-      { status: complaint.status, at: new Date(), note: routing.reason || 'Routing recommendation recorded', actorName: 'Department Routing Agent' },
+      { status: 'AI Analysis', at: new Date(), note: analysis.summary || 'Analysis complete', actorName: 'Complaint Analysis Agent' },
+      { status: 'Verified', at: new Date(), note: verification.summary || 'Duplicate review complete', actorName: 'Verification Agent' },
+      { status: complaint.department === 'Unassigned' ? complaint.status : 'Assigned to Department', at: new Date(), note: routing.reason || 'Routing recommendation recorded', actorName: 'Department Routing Agent' },
     )
     if (complaint.department !== 'Unassigned') {
       complaint.departmentResponseDueAt = new Date(Date.now() + departmentResponseIntervalHours * 60 * 60 * 1000)
@@ -802,6 +941,7 @@ app.post('/api/complaints', auth, upload.array('evidence', 5), async (req, res, 
     broadcast('complaint-created', complaint)
     res.status(201).json({ complaint: complaintView(complaint), agentWorkflow: { workflowId, status: workflowErrors.length ? 'partial' : 'completed', errors: workflowErrors } })
   } catch (error) {
+    if (!evidenceAttached) await removeUnattachedUploads(req.files || [])
     if (coordinatorExecution) {
       coordinatorExecution.status = 'failed'
       coordinatorExecution.errorDetails = error.message
@@ -812,17 +952,34 @@ app.post('/api/complaints', auth, upload.array('evidence', 5), async (req, res, 
 })
 
 app.patch('/api/complaints/:id/status', auth, requireRole('department', 'admin'), upload.array('evidence', 5), async (req, res, next) => {
+  let evidenceAttached = false
   try {
     if (!await validateImageUploads(req.files || [])) return res.status(400).json({ error: 'One or more evidence files are not valid images' })
     const { status, note = '' } = req.body
-    const allowed = ['Assigned', 'In Progress', 'Awaiting Student Confirmation', 'Reopened', 'Needs Department Review']
-    if (!allowed.includes(status)) return res.status(400).json({ error: 'Department staff cannot close a complaint; request student confirmation instead' })
+    const allowed = ['Assigned', 'In Progress', 'Awaiting Student Confirmation', 'Awaiting Reporter Information', 'Reopened', 'Needs Department Review']
+    if (!allowed.includes(status)) {
+      await removeUnattachedUploads(req.files || [])
+      return res.status(400).json({ error: 'Department staff cannot close a complaint; request student confirmation instead' })
+    }
+    if (status === 'Awaiting Reporter Information' && !String(note).trim()) {
+      await removeUnattachedUploads(req.files || [])
+      return res.status(400).json({ error: 'Explain what additional information is needed from the reporter' })
+    }
+    if (String(note).length > 1000) {
+      await removeUnattachedUploads(req.files || [])
+      return res.status(400).json({ error: 'Status notes must be 1,000 characters or fewer' })
+    }
     const complaint = await Complaint.findOne({ complaintId: req.params.id, organizationId: req.user.organizationId })
-    if (!complaint) return res.status(404).json({ error: 'Complaint not found' })
+    if (!complaint) {
+      await removeUnattachedUploads(req.files || [])
+      return res.status(404).json({ error: 'Complaint not found' })
+    }
     if (req.user.role === 'department' && complaint.department !== req.user.department) {
+      await removeUnattachedUploads(req.files || [])
       return res.status(403).json({ error: 'You cannot update another department’s complaint' })
     }
     const now = new Date()
+    if (!complaint.departmentAcknowledgedAt) await recordDepartmentAcknowledgement(complaint, req.user)
     complaint.status = status
     complaint.timeline.push({
       status,
@@ -832,20 +989,25 @@ app.patch('/api/complaints/:id/status', auth, requireRole('department', 'admin')
       actorName: req.user.name,
       evidence: (req.files || []).map(file => `/api/evidence/${path.basename(file.path)}`),
     })
-    complaint.departmentFirstResponseAt ||= now
-    complaint.departmentAcknowledgedAt ||= now
-    complaint.departmentAcknowledgedBy ||= req.user.sub
     await complaint.save()
+    evidenceAttached = true
     const reporter = await User.findById(complaint.reporterId).select('_id organizationId').lean()
     if (reporter) await createNotification(reporter, complaint, {
-      type: `complaint_status_${status.replaceAll(' ', '_').toLowerCase()}`,
+      type: status === 'Awaiting Reporter Information' ? 'additional_information_requested' : `complaint_status_${status.replaceAll(' ', '_').toLowerCase()}`,
       dedupeId: String(now.getTime()),
-      title: status === 'Awaiting Student Confirmation' ? 'Resolution confirmation needed' : 'Complaint updated',
-      message: `${complaint.complaintId} is now ${status}.`,
+      title: status === 'Awaiting Student Confirmation'
+        ? 'Resolution confirmation needed'
+        : status === 'Awaiting Reporter Information'
+          ? 'Additional information requested'
+          : 'Complaint updated',
+      message: status === 'Awaiting Reporter Information'
+        ? `${complaint.complaintId}: ${String(note).trim()}`
+        : `${complaint.complaintId} is now ${status}.`,
     })
     broadcast('complaint-updated', complaint)
     res.json({ complaint: complaintView(complaint) })
   } catch (error) {
+    if (!evidenceAttached) await removeUnattachedUploads(req.files || [])
     next(error)
   }
 })
@@ -857,12 +1019,7 @@ app.patch('/api/complaints/:id/acknowledge', auth, requireRole('department', 'ad
     if (req.user.role === 'department' && complaint.department !== req.user.department) {
       return res.status(403).json({ error: 'You cannot acknowledge another department’s complaint' })
     }
-    if (!complaint.departmentAcknowledgedAt) {
-      complaint.departmentAcknowledgedAt = new Date()
-      complaint.departmentAcknowledgedBy = req.user.sub
-      complaint.departmentFirstResponseAt ||= complaint.departmentAcknowledgedAt
-      await complaint.save()
-    }
+    await recordDepartmentAcknowledgement(complaint, req.user)
     res.json({ complaint: complaintView(complaint) })
   } catch (error) {
     next(error)
@@ -900,6 +1057,7 @@ app.patch('/api/complaints/:id/assignee', auth, requireRole('department', 'admin
     }).select('_id name').lean() : null
     if (staffId && !staff) return res.status(400).json({ error: 'Select a staff member in the assigned department' })
     complaint.assignedStaffId = staff?._id || null
+    complaint.assignedStaffName = staff?.name || ''
     complaint.timeline.push({
       status: complaint.status,
       at: new Date(),
@@ -923,13 +1081,15 @@ app.patch('/api/complaints/:id/assignee', auth, requireRole('department', 'admin
   }
 })
 
-app.post('/api/complaints/:id/verify', auth, requireRole('student', 'faculty'), async (req, res, next) => {
+app.post('/api/complaints/:id/verify', auth, requireRole('student', 'faculty', 'admin'), async (req, res, next) => {
   try {
-    const complaint = await Complaint.findOne({
+    const query = {
       complaintId: req.params.id,
       organizationId: req.user.organizationId,
-      reporterId: req.user.sub,
-    })
+    }
+    if (req.user.role !== 'admin') query.reporterId = req.user.sub
+    const complaint = await Complaint.findOne(query)
+
     if (!complaint) return res.status(404).json({ error: 'Complaint not found' })
     if (complaint.status !== 'Awaiting Student Confirmation') {
       return res.status(409).json({ error: 'Student verification is only available after department completion' })
@@ -937,11 +1097,14 @@ app.post('/api/complaints/:id/verify', auth, requireRole('student', 'faculty'), 
     const resolved = req.body.resolved === true
     const now = new Date()
     complaint.status = resolved ? 'Closed' : 'Reopened'
-    complaint.studentConfirmation = { resolved, comment: req.body.comment || '', at: now, userId: req.user.sub }
+    const comment = String(req.body.comment || '').trim().slice(0, 1000)
+    complaint.studentConfirmation = { resolved, comment, at: now, userId: req.user.sub }
     complaint.timeline.push({
       status: complaint.status,
       at: now,
-      note: resolved ? `Student confirmed resolution: ${req.body.comment || 'Issue resolved'}` : `Student reports issue remains: ${req.body.comment || ''}`,
+      note: resolved
+        ? `${req.user.role === 'admin' ? 'Administrator' : 'Reporter'} verified the resolution${comment ? `: ${comment}` : '.'}`
+        : `Reporter reports the issue remains${comment ? `: ${comment}` : '.'}`,
       actorId: req.user.sub,
       actorName: req.user.name,
     })
@@ -951,7 +1114,61 @@ app.post('/api/complaints/:id/verify', auth, requireRole('student', 'faculty'), 
       type: resolved ? 'complaint_closed' : 'complaint_reopened',
       dedupeId: String(now.getTime()),
       title: resolved ? 'Complaint closed' : 'Complaint reopened',
-      message: resolved ? `${complaint.complaintId} was closed after your confirmation.` : `${complaint.complaintId} was reopened.`,
+      message: resolved ? `${complaint.complaintId} was verified as resolved.` : `${complaint.complaintId} was reopened.`,
+    })
+    if (!resolved) {
+      const departmentUsers = await User.find({
+        organizationId: complaint.organizationId,
+        role: 'department',
+        department: complaint.department,
+      }).select('_id organizationId')
+      for (const departmentUser of departmentUsers) await createNotification(departmentUser, complaint, {
+        type: 'complaint_reopened',
+        dedupeId: String(now.getTime()),
+        title: 'Complaint reopened',
+        message: `${complaint.complaintId} was reopened because the issue remains unresolved.`,
+      })
+    }
+    broadcast('complaint-updated', complaint)
+    res.json({ complaint: complaintView(complaint) })
+  } catch (error) {
+    next(error)
+  }
+})
+
+app.post('/api/complaints/:id/information', auth, requireRole('student', 'faculty'), async (req, res, next) => {
+  try {
+    const complaint = await Complaint.findOne({
+      complaintId: req.params.id,
+      organizationId: req.user.organizationId,
+      reporterId: req.user.sub,
+    })
+    if (!complaint) return res.status(404).json({ error: 'Complaint not found' })
+    if (complaint.status !== 'Awaiting Reporter Information') {
+      return res.status(409).json({ error: 'Additional information is only accepted when requested by the department' })
+    }
+    const note = String(req.body.note || '').trim()
+    if (!note || note.length > 1000) return res.status(400).json({ error: 'Reply with a note of 1 to 1,000 characters' })
+    const now = new Date()
+    complaint.status = complaint.departmentAcknowledgedAt ? 'In Progress' : 'Assigned'
+    complaint.timeline.push({
+      status: complaint.status,
+      at: now,
+      note: `Reporter supplied additional information: ${note}`,
+      actorId: req.user.sub,
+      actorName: req.user.name,
+    })
+    await complaint.save()
+    const departmentUsers = await User.find({
+      organizationId: complaint.organizationId,
+      role: 'department',
+      department: complaint.department,
+    }).select('_id organizationId')
+    for (const departmentUser of departmentUsers) await createNotification(departmentUser, complaint, {
+      type: 'additional_information_received',
+      dedupeId: String(now.getTime()),
+      title: 'Reporter added information',
+      message: `${complaint.complaintId} has a new reporter update.`,
     })
     broadcast('complaint-updated', complaint)
     res.json({ complaint: complaintView(complaint) })
@@ -960,35 +1177,122 @@ app.post('/api/complaints/:id/verify', auth, requireRole('student', 'faculty'), 
   }
 })
 
+app.post('/api/complaints/:id/related', auth, requireRole('department', 'admin'), async (req, res, next) => {
+  try {
+    const relatedId = String(req.body.relatedComplaintId || '')
+    if (!relatedId || relatedId === req.params.id) return res.status(400).json({ error: 'Choose a different complaint to link' })
+    const [complaint, related] = await Promise.all([
+      Complaint.findOne({ complaintId: req.params.id, organizationId: req.user.organizationId }),
+      Complaint.findOne({ complaintId: relatedId, organizationId: req.user.organizationId }),
+    ])
+    if (!complaint || !related) return res.status(404).json({ error: 'Complaint not found in this campus' })
+    if (req.user.role === 'department' && (complaint.department !== req.user.department || related.department !== req.user.department)) {
+      return res.status(403).json({ error: 'You can only link complaints assigned to your department' })
+    }
+    const now = new Date()
+    await Promise.all([
+      Complaint.updateOne(
+        { _id: complaint._id },
+        {
+          $addToSet: { relatedComplaintIds: related.complaintId },
+          $push: { timeline: { status: complaint.status, at: now, note: `Linked to related report ${related.complaintId}`, actorId: req.user.sub, actorName: req.user.name } },
+        },
+      ),
+      Complaint.updateOne(
+        { _id: related._id },
+        {
+          $addToSet: { relatedComplaintIds: complaint.complaintId },
+          $push: { timeline: { status: related.status, at: now, note: `Linked to related report ${complaint.complaintId}`, actorId: req.user.sub, actorName: req.user.name } },
+        },
+      ),
+    ])
+    const updated = await Complaint.findById(complaint._id)
+    broadcast('complaint-updated', updated)
+    res.json({ complaint: complaintView(updated) })
+  } catch (error) {
+    next(error)
+  }
+})
+
 app.get('/api/stats', auth, async (req, res, next) => {
   try {
     const scope = complaintScope(req.user)
+    const dateScope = { ...scope }
+    if (req.query.from || req.query.to) {
+      const from = req.query.from ? new Date(`${req.query.from}T00:00:00.000Z`) : null
+      const to = req.query.to ? new Date(`${req.query.to}T23:59:59.999Z`) : null
+      if ((from && Number.isNaN(from.getTime())) || (to && Number.isNaN(to.getTime())) || (from && to && from > to)) {
+        return res.status(400).json({ error: 'Use a valid date range with the start date on or before the end date' })
+      }
+      dateScope.createdAt = {}
+      if (from) dateScope.createdAt.$gte = from
+      if (to) dateScope.createdAt.$lte = to
+    }
     const trendStart = new Date()
     trendStart.setUTCDate(trendStart.getUTCDate() - 6)
     trendStart.setUTCHours(0, 0, 0, 0)
-    const [total, inProgress, resolved, attention, overdue, trendRows] = await Promise.all([
-      Complaint.countDocuments(scope),
-      Complaint.countDocuments({ ...scope, status: { $in: ['In Progress', 'Assigned', 'Submitted'] } }),
-      Complaint.countDocuments({ ...scope, status: 'Closed' }),
-      Complaint.countDocuments({ ...scope, $or: [{ priority: 'Critical' }, { status: { $in: ['Needs Department Review', 'Awaiting Student Confirmation', 'Reopened'] } }] }),
+    const [total, inProgress, resolved, attention, overdue, trendRows, reopened, highPriority, pending, resolutionSubmitted, departmentRows, locationRows, resolutionRows, monthlyRows] = await Promise.all([
+      Complaint.countDocuments(dateScope),
       Complaint.countDocuments({
-        ...scope,
+        ...dateScope,
+        $or: [
+          { status: { $in: ['In Progress', 'On Hold'] } },
+          { status: 'Assigned', departmentAcknowledgedAt: { $ne: null } },
+        ],
+      }),
+      Complaint.countDocuments({ ...dateScope, status: 'Closed' }),
+      Complaint.countDocuments({ ...dateScope, $or: [{ priority: 'Critical' }, { status: { $in: ['Needs Department Review', 'Awaiting Student Confirmation', 'Reopened'] } }] }),
+      Complaint.countDocuments({
+        ...dateScope,
         departmentResponseDueAt: { $lte: new Date() },
         departmentAcknowledgedAt: null,
         departmentFirstResponseAt: null,
         status: { $ne: 'Closed' },
       }),
       Complaint.aggregate([
-        { $match: { ...scope, 'timeline.at': { $gte: trendStart } } },
+        { $match: { ...dateScope, 'timeline.at': { $gte: trendStart } } },
         { $unwind: '$timeline' },
         { $match: { 'timeline.at': { $gte: trendStart } } },
         {
           $group: {
             _id: { $dateToString: { format: '%Y-%m-%d', date: '$timeline.at', timezone: 'UTC' } },
-            new: { $sum: { $cond: [{ $eq: ['$timeline.status', 'Complaint submitted'] }, 1, 0] } },
+            new: { $sum: { $cond: [{ $in: ['$timeline.status', ['Complaint submitted', 'Submitted']] }, 1, 0] } },
             resolved: { $sum: { $cond: [{ $eq: ['$timeline.status', 'Closed'] }, 1, 0] } },
           },
         },
+      ]),
+      Complaint.countDocuments({ ...dateScope, status: 'Reopened' }),
+      Complaint.countDocuments({ ...dateScope, priority: { $in: ['Critical', 'High'] }, status: { $ne: 'Closed' } }),
+      Complaint.countDocuments({
+        ...dateScope,
+        $or: [
+          { status: { $in: ['Submitted', 'Needs Department Review'] } },
+          { status: 'Assigned', departmentAcknowledgedAt: null },
+        ],
+      }),
+      Complaint.countDocuments({ ...dateScope, status: 'Awaiting Student Confirmation' }),
+      Complaint.aggregate([
+        { $match: dateScope },
+        { $group: { _id: '$department', total: { $sum: 1 }, open: { $sum: { $cond: [{ $ne: ['$status', 'Closed'] }, 1, 0] } }, reopened: { $sum: { $cond: [{ $eq: ['$status', 'Reopened'] }, 1, 0] } } } },
+        { $sort: { total: -1 } },
+      ]),
+      Complaint.aggregate([
+        { $match: dateScope },
+        { $group: { _id: '$location', count: { $sum: 1 } } },
+        { $sort: { count: -1 } },
+        { $limit: 5 },
+      ]),
+      Complaint.aggregate([
+        { $match: { ...dateScope, status: 'Closed' } },
+        { $unwind: '$timeline' },
+        { $match: { 'timeline.status': 'Closed' } },
+        { $group: { _id: '$_id', createdAt: { $first: '$createdAt' }, closedAt: { $max: '$timeline.at' } } },
+        { $group: { _id: null, averageMs: { $avg: { $subtract: ['$closedAt', '$createdAt'] } } } },
+      ]),
+      Complaint.aggregate([
+        { $match: dateScope },
+        { $group: { _id: { $dateToString: { format: '%Y-%m', date: '$createdAt', timezone: 'UTC' } }, count: { $sum: 1 } } },
+        { $sort: { _id: 1 } },
       ]),
     ])
     const trend = Array.from({ length: 7 }, (_, index) => {
@@ -998,7 +1302,14 @@ app.get('/api/stats', auth, async (req, res, next) => {
       const row = trendRows.find(item => item._id === key)
       return { name: day.toLocaleDateString('en', { weekday: 'short', timeZone: 'UTC' }), new: row?.new || 0, resolved: row?.resolved || 0 }
     })
-    res.json({ total, inProgress, resolved, attention, overdue, trend })
+    res.json({
+      total, inProgress, resolved, attention, overdue, reopened, highPriority, pending, resolutionSubmitted,
+      averageResolutionHours: resolutionRows[0]?.averageMs ? Number((resolutionRows[0].averageMs / 3600000).toFixed(1)) : 0,
+      departmentStats: departmentRows,
+      frequentLocations: locationRows,
+      monthlyTrend: monthlyRows.map(row => ({ month: row._id, complaints: row.count })),
+      trend,
+    })
   } catch (error) {
     next(error)
   }
@@ -1049,16 +1360,13 @@ app.patch('/api/notifications/:id/acknowledge', auth, async (req, res, next) => 
       { new: true },
     )
     if (!notification) return res.status(404).json({ error: 'Notification not found' })
-    if (notification.complaintId && req.user.role === 'department') {
-      await Complaint.updateOne(
-        {
-          complaintId: notification.complaintId,
-          organizationId: req.user.organizationId,
-          department: req.user.department,
-          departmentAcknowledgedAt: null,
-        },
-        { departmentAcknowledgedAt: new Date(), departmentAcknowledgedBy: req.user.sub },
-      )
+    if (notification.complaintId && ['department', 'admin'].includes(req.user.role)) {
+      const complaint = await Complaint.findOne({
+        complaintId: notification.complaintId,
+        organizationId: req.user.organizationId,
+        ...(req.user.role === 'department' ? { department: req.user.department } : {}),
+      })
+      if (complaint) await recordDepartmentAcknowledgement(complaint, req.user)
     }
     res.json({ notification })
   } catch (error) {
@@ -1255,13 +1563,14 @@ function classifyDepartment(text) {
 }
 
 function classifyCategory(text) {
-  if (/wifi|wi-fi|internet|network/.test(text)) return 'Network connectivity'
-  if (/water|leak|washroom|drain/.test(text)) return 'Water and sanitation'
-  if (/projector|computer|laptop|screen|software/.test(text)) return 'Classroom technology'
-  if (/circuit|sensor|signal|electronics/.test(text)) return 'Electronics and lab equipment'
-  if (/power|electrical|voltage|transformer|motor/.test(text)) return 'Electrical equipment'
-  if (/clean|waste|canteen|food/.test(text)) return 'Campus facilities'
-  return 'General campus issue'
+  if (/wifi|wi-fi|internet|network|router|access point/.test(text)) return 'Internet and Wi-Fi'
+  if (/water|leak|washroom|drain|tap|plumbing|supply/.test(text)) return 'Water supply'
+  if (/projector|classroom|computer|laptop|screen|smart board|whiteboard|desk|chair/.test(text)) return 'Classroom equipment'
+  if (/laboratory|lab equipment|microscope|oscilloscope|centrifuge|apparatus|sensor|circuit|electronics/.test(text)) return 'Laboratory equipment'
+  if (/power|electrical|voltage|transformer|motor|exposed wire|wiring|light|fan/.test(text)) return 'Electrical issues'
+  if (/clean|waste|garbage|litter|sanitation|dirty|hygiene/.test(text)) return 'Cleanliness'
+  if (/building|ceiling|roof|wall|floor|door|window|pathway|road|structural|infrastructure/.test(text)) return 'Infrastructure'
+  return 'Other maintenance issues'
 }
 
 function recommendPriority(text) {
@@ -1274,17 +1583,25 @@ function recommendPriority(text) {
 async function analyzeComplaint(complaint, requestedPriority) {
   const text = `${complaint.title} ${complaint.description}`.toLowerCase()
   const routing = classifyDepartment(text)
+  const category = classifyCategory(text)
   const missingInformation = []
   if (!complaint.location) missingInformation.push('location')
   if (complaint.description.trim().length < 20) missingInformation.push('more detail about the issue')
+  const safetySignals = ['fire', 'smoke', 'spark', 'exposed wire', 'electric shock', 'injury', 'medical emergency']
+    .filter(signal => text.includes(signal))
+  const extractedDetails = [complaint.area && `Area: ${complaint.area}`, complaint.location && `Location: ${complaint.location}`]
+    .filter(Boolean)
   return {
-    category: classifyCategory(text),
+    category,
     recommendedDepartment: routing.department,
     recommendedPriority: requestedPriority === 'AI recommended' ? recommendPriority(text) : requestedPriority,
-    summary: `${classifyCategory(text)} reported at ${complaint.location}.`,
+    summary: `${category} reported at ${complaint.location}${complaint.area ? `, ${complaint.area}` : ''}.`,
+    extractedDetails,
+    safetySignals,
+    resolutionRecommendations: suggestActions({ category }),
     missingInformation,
     confidence: routing.confidence,
-    method: 'Transparent keyword/rule analysis; no external LLM configured.',
+    method: 'Transparent rules-based analysis; recommendations require staff review.',
   }
 }
 
@@ -1292,23 +1609,36 @@ function tokenize(value) {
   return new Set(value.toLowerCase().match(/[a-z0-9]{3,}/g) || [])
 }
 
-async function verifyComplaint(complaint) {
+async function verifyComplaint(complaint, analysis = {}) {
   const recent = await Complaint.find({
     organizationId: complaint.organizationId,
     complaintId: { $ne: complaint.complaintId },
     createdAt: { $gte: new Date(Date.now() - 30 * 24 * 60 * 60 * 1000) },
-    status: { $ne: 'Closed' },
-  }).select('complaintId title description location category department createdAt').lean()
+    status: { $nin: ['Closed', 'Rejected'] },
+  }).select('complaintId title description location area category department status createdAt').sort({ createdAt: -1 }).limit(500).lean()
   const currentTokens = tokenize(`${complaint.title} ${complaint.description}`)
   const candidates = recent.map(item => {
     const otherTokens = tokenize(`${item.title} ${item.description}`)
     const intersection = [...currentTokens].filter(token => otherTokens.has(token)).length
     const union = new Set([...currentTokens, ...otherTokens]).size
     const textSimilarity = union ? intersection / union : 0
-    const sameLocation = item.location.trim().toLowerCase() === complaint.location.trim().toLowerCase()
-    const score = Math.min(1, textSimilarity * 0.65 + (sameLocation ? 0.35 : 0))
-    return { complaintId: item.complaintId, title: item.title, location: item.location, similarity: Number(score.toFixed(2)) }
-  }).filter(item => item.similarity >= 0.35).sort((a, b) => b.similarity - a.similarity).slice(0, 5)
+    const normalizedLocation = value => String(value || '').trim().toLowerCase().replace(/\s+/g, ' ')
+    const sameLocation = normalizedLocation(item.location) === normalizedLocation(complaint.location)
+    const sameArea = normalizedLocation(item.area) === normalizedLocation(complaint.area)
+    const sameCategory = item.category === (analysis.category || complaint.category)
+    const sameStatus = item.status === complaint.status
+    const score = Math.min(1, textSimilarity * 0.5 + (sameLocation ? 0.25 : 0) + (sameArea && complaint.area ? 0.1 : 0) + (sameCategory ? 0.1 : 0) + (sameStatus ? 0.05 : 0))
+    return {
+      complaintId: item.complaintId,
+      title: item.title,
+      location: item.location,
+      area: item.area,
+      category: item.category,
+      status: item.status,
+      department: item.department,
+      similarity: Number(score.toFixed(2)),
+    }
+  }).filter(item => item.similarity >= 0.3).sort((a, b) => b.similarity - a.similarity).slice(0, 5)
   return {
     possibleDuplicates: candidates,
     recommendIncidentReview: candidates.length > 0,
@@ -1339,11 +1669,13 @@ async function routeComplaint(complaint, analysis, requestedDepartment) {
 
 function suggestActions(complaint) {
   const actions = {
-    'Network connectivity': ['Check campus network status and affected access point.', 'Verify connectivity at the reported location.', 'Record the technical findings and update the reporter.'],
-    'Classroom technology': ['Inspect the reported equipment and power/connection.', 'Test the equipment after any repair.', 'Record work notes and request student confirmation.'],
-    'Electronics and lab equipment': ['Secure the equipment if unsafe.', 'Have authorized department staff inspect the device.', 'Document repair and test results.'],
-    'Electrical equipment': ['Keep users clear if there is a safety risk.', 'Have authorized EEE staff inspect the equipment.', 'Document safe testing and completion.'],
-    'Water and sanitation': ['Check the affected area and contain any immediate risk.', 'Inspect the relevant water or drainage fixture.', 'Record work performed and ask the reporter to verify.'],
+    'Internet and Wi-Fi': ['Check campus network status and the affected access point.', 'Verify connectivity at the reported location.', 'Record technical findings and update the reporter.'],
+    'Classroom equipment': ['Inspect the reported equipment and its power or connection.', 'Test the equipment after any repair.', 'Record work notes and request reporter confirmation.'],
+    'Laboratory equipment': ['Secure equipment if there is a safety risk.', 'Have authorized staff inspect and test the device.', 'Document repair findings and test results.'],
+    'Electrical issues': ['Keep people clear of any immediate electrical hazard.', 'Have authorized electrical staff inspect the equipment.', 'Document safe testing and completion.'],
+    'Water supply': ['Check the affected area and contain immediate water risks.', 'Inspect the relevant water supply or drainage fixture.', 'Record work performed and ask the reporter to verify.'],
+    Cleanliness: ['Inspect and clean the reported area.', 'Check whether waste or sanitation services need follow-up.', 'Record completion and ask the reporter to verify.'],
+    Infrastructure: ['Inspect the reported structure and restrict access if unsafe.', 'Arrange an authorized facilities assessment.', 'Record repairs and request reporter confirmation.'],
   }
   return {
     suggestedSteps: actions[complaint.category] || ['Review the reported location and description.', 'Have the assigned department inspect the issue.', 'Record progress and ask the reporter to verify completion.'],

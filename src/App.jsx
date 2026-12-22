@@ -1,13 +1,14 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
+import { QRCodeSVG } from 'qrcode.react'
 import {
   Bell, Search, LayoutDashboard, ClipboardList, Plus, Building2, Bot,
   BarChart3, Users, Settings, LifeBuoy, ChevronDown, ChevronRight,
   ArrowUpRight, Clock3, CheckCircle2, CircleDot, AlertTriangle,
-  MapPin, MoreHorizontal, X, Menu, GraduationCap, ShieldCheck, LogOut,
+  MapPin, X, Menu, GraduationCap, ShieldCheck, LogOut,
   Cpu, BrainCircuit, Radio, Zap, Volume2, VolumeX, Home, Download, ArrowLeft,
 } from 'lucide-react'
 import {
-  AreaChart, Area, XAxis, YAxis, CartesianGrid, Tooltip,
+  AreaChart, Area, BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip,
   ResponsiveContainer,
 } from 'recharts'
 import './App.css'
@@ -25,9 +26,8 @@ const locations = [
 ]
 
 const categories = [
-  'General campus issue', 'Network connectivity', 'Water and sanitation',
-  'Classroom technology', 'Electronics and lab equipment', 'Electrical equipment',
-  'Campus facilities',
+  'Electrical issues', 'Water supply', 'Internet and Wi-Fi', 'Classroom equipment',
+  'Laboratory equipment', 'Cleanliness', 'Infrastructure', 'Other maintenance issues',
 ]
 
 const campusHighlights = [
@@ -175,6 +175,13 @@ function App() {
   }, [tokenReady])
 
   useEffect(() => {
+    const qrLocation = new URLSearchParams(window.location.search).get('location')
+    if (!qrLocation || !locations.includes(qrLocation)) return
+    if (tokenReady) setShowReport(true)
+    else setShowAuth(true)
+  }, [tokenReady])
+
+  useEffect(() => {
     if (!tokenReady) return
     const events = new EventSource(`/api/events?token=${encodeURIComponent(localStorage.getItem('campusmind_token'))}`)
     events.addEventListener('complaint-created', loadLiveData)
@@ -201,7 +208,7 @@ function App() {
         .catch(error => setServerMessage(error.message))
     })
     return () => events.close()
-  }, [tokenReady, soundEnabled])
+  }, [tokenReady, soundEnabled, activeNav])
 
   useEffect(() => {
     if ('serviceWorker' in navigator) {
@@ -473,6 +480,16 @@ function App() {
               </button>
             ))}
           </section>
+          {item.status === 'Awaiting Reporter Information' && ['student', 'faculty'].includes(user?.role) && <AdditionalInformationForm
+            onSubmit={async note => {
+              await api(`/api/complaints/${item.id}/information`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ note }),
+              })
+              await onRefresh()
+            }}
+          />}
 
           <section className="stats-grid">
             <StatCard title="Total complaints" value={stats.total} change="" icon={ClipboardList} tone="purple" />
@@ -584,7 +601,12 @@ function App() {
         </div>
       </main>
 
-      {showReport && <ReportModal onClose={() => setShowReport(false)} onSubmitted={loadLiveData} />}
+      {showReport && <ReportModal
+        initialLocation={new URLSearchParams(window.location.search).get('location')}
+        initialArea={new URLSearchParams(window.location.search).get('area')}
+        onClose={() => setShowReport(false)}
+        onSubmitted={loadLiveData}
+      />}
       {showAuth && <AuthModal onClose={() => setShowAuth(false)} onAuthenticated={handleAuthenticated} />}
       <nav className="mobile-bottom-nav" aria-label="Primary navigation">
         <button className={activeNav === 'Overview' ? 'active' : ''} onClick={() => navigateTo('Overview')}><Home size={18}/><span>Home</span></button>
@@ -679,6 +701,22 @@ function WorkspacePage({ activeNav, complaints, stats, user, onReport, onRefresh
   const [staff, setStaff] = useState([])
   const [assignmentError, setAssignmentError] = useState('')
   const [queueFilter, setQueueFilter] = useState('All')
+  const [mapRecords, setMapRecords] = useState([])
+  const [mapLoading, setMapLoading] = useState(false)
+  const [mapError, setMapError] = useState('')
+  const [selectedMapLocation, setSelectedMapLocation] = useState('')
+  const [mapCategory, setMapCategory] = useState('All')
+  const [mapStatus, setMapStatus] = useState('All')
+  const [analyticsStats, setAnalyticsStats] = useState(null)
+  const [analyticsLoading, setAnalyticsLoading] = useState(false)
+  const [analyticsError, setAnalyticsError] = useState('')
+  const [analyticsFrom, setAnalyticsFrom] = useState('')
+  const [analyticsTo, setAnalyticsTo] = useState('')
+  const [relationError, setRelationError] = useState('')
+  const [linkingComplaintId, setLinkingComplaintId] = useState('')
+  const [qrLocation, setQrLocation] = useState(locations[0])
+  const [qrArea, setQrArea] = useState('')
+  const [generatedQr, setGeneratedQr] = useState(null)
 
   useEffect(() => {
     if (selectedComplaintId) setSelectedComplaint(selectedComplaintId)
@@ -706,6 +744,30 @@ function WorkspacePage({ activeNav, complaints, stats, user, onReport, onRefresh
       })
       .catch(error => setAgentError(error.message))
   }, [activeNav, user])
+
+  useEffect(() => {
+    if (activeNav !== 'Campus Map' || !user) return
+    setMapLoading(true)
+    setMapError('')
+    api('/api/map')
+      .then(data => setMapRecords(data.locations))
+      .catch(error => setMapError(error.message))
+      .finally(() => setMapLoading(false))
+  }, [activeNav, user])
+
+  useEffect(() => {
+    if (activeNav !== 'Analytics' || !user) return
+    const query = new URLSearchParams()
+    if (analyticsFrom) query.set('from', analyticsFrom)
+    if (analyticsTo) query.set('to', analyticsTo)
+    setAnalyticsLoading(true)
+    setAnalyticsError('')
+    const queryString = query.toString()
+    api(`/api/stats${queryString ? `?${queryString}` : ''}`)
+      .then(setAnalyticsStats)
+      .catch(error => setAnalyticsError(error.message))
+      .finally(() => setAnalyticsLoading(false))
+  }, [activeNav, user, analyticsFrom, analyticsTo])
 
   async function updateStatus(item) {
     if (!item) return
@@ -759,7 +821,24 @@ function WorkspacePage({ activeNav, complaints, stats, user, onReport, onRefresh
       setStatusNote('')
       await onRefresh()
     } catch (error) {
-      alert(error.message)
+      setStatusError(error.message)
+    }
+  }
+
+  async function linkRelatedComplaint(item, relatedComplaintId) {
+    setRelationError('')
+    setLinkingComplaintId(relatedComplaintId)
+    try {
+      await api(`/api/complaints/${item.id}/related`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ relatedComplaintId }),
+      })
+      await onRefresh()
+    } catch (error) {
+      setRelationError(error.message)
+    } finally {
+      setLinkingComplaintId('')
     }
   }
 
@@ -791,12 +870,16 @@ function WorkspacePage({ activeNav, complaints, stats, user, onReport, onRefresh
   }
 
   const selectedComplaintData = complaints.find(item => item.id === selectedComplaint)
+  const mapCategoryOptions = Array.from(new Set([
+    ...categories,
+    ...mapRecords.flatMap(record => Object.keys(record.categories || {})),
+  ]))
   const visibleQueueComplaints = complaints.filter(item => {
     if (queueFilter === 'Overdue') return item.departmentResponseDueAt && new Date(item.departmentResponseDueAt) <= new Date() && !item.departmentAcknowledgedAt && item.status !== 'Closed'
     if (queueFilter === 'In Progress') return item.status === 'In Progress'
     if (queueFilter === 'Resolved') return ['Closed', 'Awaiting Student Confirmation'].includes(item.status)
     if (queueFilter === 'New') return item.status === 'Assigned' && !item.departmentFirstResponseAt
-    if (queueFilter === 'Pending') return ['Submitted', 'Needs Department Review', 'Reopened'].includes(item.status)
+    if (queueFilter === 'Pending') return ['Submitted', 'Needs Department Review', 'Awaiting Reporter Information', 'Reopened'].includes(item.status)
     return true
   })
 
@@ -821,12 +904,14 @@ function WorkspacePage({ activeNav, complaints, stats, user, onReport, onRefresh
                     <div className="student-complaint-details">
                       <div><span>Reported</span><strong>{formatDateTime(item.createdAt)}</strong></div>
                       <div><span>Location</span><strong>{item.location}</strong></div>
+                      {item.area && <div><span>Room / area</span><strong>{item.area}</strong></div>}
                       <div><span>Department</span><strong>{item.department}</strong></div>
+                      <div><span>Assigned staff</span><strong>{item.assignedStaffName || 'Not assigned'}</strong></div>
                       <div><span>Category</span><strong>{item.category}</strong></div>
                       <div><span>Priority</span><strong>{item.priority}</strong></div>
                     </div>
                     <p className="complaint-description">{item.description}</p>
-                    {item.evidence?.length > 0 && <div className="evidence-gallery">{item.evidence.map(path => <a href={path} target="_blank" rel="noreferrer" key={path}>View attachment</a>)}</div>}
+                    <EvidenceGallery evidence={[...(item.evidence || []), ...(item.timeline || []).flatMap(entry => entry.evidence || [])]} />
                     <div className="student-latest-update">
                       <div className="student-update-icon"><Clock3 size={16}/></div>
                       <div>
@@ -835,6 +920,19 @@ function WorkspacePage({ activeNav, complaints, stats, user, onReport, onRefresh
                         {update?.actorName && <span>Updated by {update.actorName}</span>}
                       </div>
                     </div>
+                    <section className="complaint-timeline" aria-label="Complaint activity history">
+                      <h3>Activity history</h3>
+                      {[...(item.timeline || [])].reverse().map((entry, index) => (
+                        <article key={`${entry.at}-${index}`} className="timeline-entry">
+                          <span className="timeline-dot" />
+                          <div><strong>{entry.status}</strong><time>{formatDateTime(entry.at)}</time>
+                            {entry.actorName && <small>{entry.actorName}</small>}
+                            {entry.note && <p>{entry.note}</p>}
+                            <EvidenceGallery evidence={entry.evidence || []} />
+                          </div>
+                        </article>
+                      ))}
+                    </section>
                     {item.status === 'Awaiting Student Confirmation' && user && (
                       <div className="verify-actions">
                         <span>The department marked this issue ready for confirmation.</span>
@@ -851,11 +949,76 @@ function WorkspacePage({ activeNav, complaints, stats, user, onReport, onRefresh
       )}
 
       {activeNav === 'Campus Map' && (
-        <div className="location-grid">{campusHighlights.map(item => {
-          const locationComplaints = complaints.filter(complaint => complaint.location.includes(item.title))
-          const openIssues = locationComplaints.filter(complaint => !['Closed', 'Awaiting Student Confirmation'].includes(complaint.status)).length
-          return <article className="location-card" key={item.title}><img src={item.image} alt={item.title}/><div><strong>{item.title}</strong><p>{item.detail}</p><section className="location-stats"><span><strong>{locationComplaints.length}</strong> reported</span><span><strong>{openIssues}</strong> open</span><span className={openIssues ? 'location-status-open' : 'location-status-clear'}>{openIssues ? 'Needs attention' : 'All clear'}</span></section></div></article>
-        })}</div>
+        !user ? (
+          <div className="card ai-login"><Building2 size={24}/><strong>Sign in to view campus issue locations</strong><p>Campus map summaries do not expose reporter identities or complaint descriptions.</p><button className="compact-button" onClick={onSignIn}>Sign in</button></div>
+        ) : (
+          <>
+            <div className="map-filters">
+              <label>Category<select value={mapCategory} onChange={event => setMapCategory(event.target.value)}><option>All</option>{mapCategoryOptions.map(category => <option key={category}>{category}</option>)}</select></label>
+              <label>Status<select value={mapStatus} onChange={event => setMapStatus(event.target.value)}><option>All</option>{['Submitted', 'Assigned', 'Needs Department Review', 'In Progress', 'On Hold', 'Awaiting Reporter Information', 'Awaiting Student Confirmation', 'Resolved', 'Reopened', 'Escalated', 'Closed', 'Rejected'].map(status => <option key={status}>{status}</option>)}</select></label>
+              <span>{mapLoading ? 'Loading live campus data…' : `${mapRecords.reduce((sum, record) => sum + record.total, 0)} reports across campus`}</span>
+            </div>
+            {mapError && <p className="form-error">{mapError}</p>}
+            <div className="location-grid">{campusHighlights.map(item => {
+              const record = mapRecords.find(location => location.location === item.title)
+              const categoryCount = mapCategory === 'All' ? record?.total || 0 : record?.categories?.[mapCategory] || 0
+              const statusCount = mapStatus === 'All' ? categoryCount : record?.statuses?.[mapStatus] || 0
+              const visibleCount = mapCategory !== 'All' && mapStatus !== 'All'
+                ? record?.categoryStatuses?.[`${mapCategory}|${mapStatus}`] || 0
+                : mapStatus === 'All'
+                  ? categoryCount
+                  : statusCount
+              const isSelected = selectedMapLocation === item.title
+              const activeIssues = record?.active || 0
+              return <button type="button" className={`location-card ${isSelected ? 'location-card-selected' : ''}`} key={item.title} onClick={() => setSelectedMapLocation(isSelected ? '' : item.title)} aria-expanded={isSelected}>
+                <img src={item.image} alt=""/>
+                <div><strong>{item.title}</strong><p>{item.detail}</p><section className="location-stats"><span><strong>{visibleCount}</strong> matching reports</span><span><strong>{activeIssues}</strong> active</span><span className={activeIssues ? 'location-status-open' : 'location-status-clear'}>{activeIssues ? 'Needs attention' : 'All clear'}</span></section></div>
+              </button>
+            })}</div>
+            {selectedMapLocation && <section className="card map-location-details">
+              <div><h2>{selectedMapLocation}</h2><p>Aggregated complaint activity only; student details are private.</p></div>
+              <ul>{Object.entries(mapRecords.find(location => location.location === selectedMapLocation)?.statuses || {}).map(([status, count]) => (
+                <li key={status}><span className={`status ${status.toLowerCase().replaceAll(' ', '-')}`}>{status}</span><strong>{count}</strong></li>
+              ))}</ul>
+              {['admin', 'department'].includes(user.role) && <button className="compact-button" onClick={() => navigateTo(user.role === 'department' ? 'Departments' : 'Overview')}>Open authorized complaint workspace</button>}
+              <div className="map-report-list">
+                <h3>Complaint records visible to your role</h3>
+                {complaints.filter(complaint =>
+                  complaint.location === selectedMapLocation
+                  && (mapCategory === 'All' || complaint.category === mapCategory)
+                  && (mapStatus === 'All' || complaint.status === mapStatus)
+                ).map(complaint => <button key={complaint.id} onClick={() => {
+                  setSelectedComplaintId(complaint.id)
+                  navigateTo(user.role === 'department' ? 'Departments' : ['student', 'faculty'].includes(user.role) ? 'My Complaints' : 'Overview')
+                }}>
+                  <span><strong>{complaint.id}</strong> · {complaint.title}</span>
+                  <span className={`status ${complaint.status.toLowerCase().replaceAll(' ', '-')}`}>{complaint.status}</span>
+                </button>)}
+                {!complaints.some(complaint => complaint.location === selectedMapLocation && (mapCategory === 'All' || complaint.category === mapCategory) && (mapStatus === 'All' || complaint.status === mapStatus)) && <p>No matching complaint details are visible to your account.</p>}
+              </div>
+            </section>}
+            {user.role === 'admin' && <section className="card qr-panel">
+              <div className="card-header"><div><h2>Campus reporting QR codes</h2><p>Print a code for each configured building or facility. Scanning opens a location-prefilled report and still requires sign-in.</p></div><button className="compact-button" onClick={() => window.print()}>Print QR codes</button></div>
+              <div className="qr-grid">{campusHighlights.map(item => {
+                const url = new URL(window.location.origin)
+                url.searchParams.set('location', item.title)
+                return <article className="qr-card" key={item.title}><QRCodeSVG value={url.toString()} size={124} level="M" includeMargin/><strong>{item.title}</strong><span>Scan to report at {item.title}</span></article>
+              })}</div>
+              <form className="qr-generator" onSubmit={event => {
+                event.preventDefault()
+                const url = new URL(window.location.origin)
+                url.searchParams.set('location', qrLocation)
+                if (qrArea.trim()) url.searchParams.set('area', qrArea.trim())
+                setGeneratedQr({ location: qrLocation, area: qrArea.trim(), value: url.toString() })
+              }}>
+                <label>Building / facility<select value={qrLocation} onChange={event => setQrLocation(event.target.value)}>{locations.map(location => <option key={location}>{location}</option>)}</select></label>
+                <label>Classroom, laboratory, or area<input value={qrArea} maxLength={120} onChange={event => setQrArea(event.target.value)} placeholder="e.g. Room 204, Chemistry Lab" /></label>
+                <button className="compact-button" type="submit">Generate location QR</button>
+              </form>
+              {generatedQr && <article className="qr-card qr-generated"><QRCodeSVG value={generatedQr.value} size={124} level="M" includeMargin/><strong>{generatedQr.location}{generatedQr.area ? ` · ${generatedQr.area}` : ''}</strong><span>Scan to prefill this campus location</span></article>}
+            </section>}
+          </>
+        )
       )}
 
       {activeNav === 'AI Insights' && (
@@ -922,9 +1085,11 @@ function WorkspacePage({ activeNav, complaints, stats, user, onReport, onRefresh
                       <div className="department-queue-details">
                         <span><strong>Reported</strong>{formatDateTime(item.createdAt)}</span>
                         <span><strong>Location</strong>{item.location}</span>
+                        {item.area && <span><strong>Room / area</strong>{item.area}</span>}
                         <span><strong>Category</strong>{item.category}</span>
                         <span><strong>Priority</strong>{item.priority}</span>
                         <span><strong>Responsible department</strong>{item.department}</span>
+                        <span><strong>Assigned staff</strong>{item.assignedStaffName || 'Not assigned'}</span>
                         {item.departmentResponseDueAt && <span className={new Date(item.departmentResponseDueAt) < new Date() && !item.departmentAcknowledgedAt ? 'overdue-detail' : ''}><strong>Response due</strong>{formatDateTime(item.departmentResponseDueAt)}</span>}
                       </div>
                       <div className="department-queue-update"><Clock3 size={15}/><span><strong>Latest update: {update?.status || item.status}</strong><small>{update?.note || 'Add an update note when changing this complaint.'}</small><small>{formatDateTime(update?.at || item.updatedAt)}</small></span></div>
@@ -943,7 +1108,27 @@ function WorkspacePage({ activeNav, complaints, stats, user, onReport, onRefresh
                       <details className="complaint-more" open={selectedComplaintId === item.id}>
                         <summary>Review details and assign staff</summary>
                         <p>{item.description}</p>
-                        {item.evidence?.length > 0 && <div className="evidence-gallery">{item.evidence.map(path => <a href={path} target="_blank" rel="noreferrer" key={path}>View image evidence</a>)}</div>}
+                        <EvidenceGallery evidence={[...(item.evidence || []), ...(item.timeline || []).flatMap(entry => entry.evidence || [])]} />
+                        {item.agentResults?.analysis && <section className="ai-review-panel">
+                          <h3>AI analysis for staff review</h3>
+                          <p>{item.agentResults.analysis.summary}</p>
+                          <span>Category: {item.agentResults.analysis.category} · Priority: {item.agentResults.analysis.recommendedPriority} · Suggested department: {item.agentResults.analysis.recommendedDepartment || 'Needs review'}</span>
+                          {item.agentResults.analysis.extractedDetails?.length > 0 && <ul>{item.agentResults.analysis.extractedDetails.map(detail => <li key={detail}>{detail}</li>)}</ul>}
+                          {item.agentResults.analysis.safetySignals?.length > 0 && <p className="ai-safety-note">Safety indicators: {item.agentResults.analysis.safetySignals.join(', ')}</p>}
+                          {item.agentResults.action?.suggestedSteps?.length > 0 && <ol>{item.agentResults.action.suggestedSteps.map(step => <li key={step}>{step}</li>)}</ol>}
+                          <small>Recommendations are advisory; department staff must verify before acting.</small>
+                        </section>}
+                        {item.agentResults?.verification?.possibleDuplicates?.length > 0 && <section className="related-complaints">
+                          <h3>Potentially related complaints</h3>
+                          {item.agentResults.verification.possibleDuplicates.map(match => (
+                            <div className="related-complaint" key={match.complaintId}>
+                              <span><strong>{match.complaintId}</strong> · {match.title}<small>{match.location} · {match.status} · {Math.round(match.similarity * 100)}% match</small></span>
+                              {match.department === item.department && <button className="compact-button" disabled={linkingComplaintId === match.complaintId || item.relatedComplaintIds?.includes(match.complaintId)} onClick={() => linkRelatedComplaint(item, match.complaintId)}>{item.relatedComplaintIds?.includes(match.complaintId) ? 'Linked' : linkingComplaintId === match.complaintId ? 'Linking…' : 'Link issue'}</button>}
+                            </div>
+                          ))}
+                          {relationError && <p className="form-error">{relationError}</p>}
+                        </section>}
+                        {item.relatedComplaintIds?.length > 0 && <p className="linked-report-ids">Linked reports: {item.relatedComplaintIds.join(', ')}</p>}
                         <label>Assigned staff
                           <select value={item.assignedStaffId || ''} onChange={event => assignStaff(item, event.target.value)}>
                             <option value="">Unassigned</option>
@@ -965,13 +1150,69 @@ function WorkspacePage({ activeNav, complaints, stats, user, onReport, onRefresh
       )}
 
       {activeNav === 'Analytics' && (
-        <div className="analytics-grid"><div className="card analytics-card"><h2>Complaint distribution</h2>{departments.map(department => { const count=complaints.filter(item=>item.department===department.name).length; return <div className="bar-row" key={department.name}><span>{department.name}</span><div><i style={{width:`${complaints.length ? count/complaints.length*100 : 0}%`,background:department.color}}/></div><strong>{count}</strong></div>})}</div><div className="card analytics-card"><h2>Resolution summary</h2><div className="analytics-number"><strong>{stats.resolved}</strong><span>Resolved</span></div><div className="analytics-number"><strong>{stats.attention}</strong><span>Needs attention</span></div></div></div>
+        !user ? (
+          <div className="card ai-login"><BarChart3 size={24}/><strong>Sign in to view complaint analytics</strong><p>Dashboard statistics are calculated from authorized MongoDB complaint records.</p><button className="compact-button" onClick={onSignIn}>Sign in</button></div>
+        ) : (
+          <section className="analytics-workspace">
+            <form className="analytics-date-filter" onSubmit={event => event.preventDefault()}>
+              <label>From<input type="date" value={analyticsFrom} max={analyticsTo || undefined} onChange={event => setAnalyticsFrom(event.target.value)} /></label>
+              <label>To<input type="date" value={analyticsTo} min={analyticsFrom || undefined} onChange={event => setAnalyticsTo(event.target.value)} /></label>
+              <span>{analyticsLoading ? 'Loading live statistics…' : 'Statistics from campus complaint records'}</span>
+            </form>
+            {analyticsError && <p className="form-error">{analyticsError}</p>}
+            {analyticsStats && <>
+              <div className="analytics-stat-grid">
+                <StatCard title="Total complaints" value={analyticsStats.total} icon={ClipboardList} tone="purple"/>
+                <StatCard title="Pending / in progress" value={analyticsStats.inProgress} icon={Clock3} tone="amber"/>
+                <StatCard title="Pending review" value={analyticsStats.pending} icon={AlertTriangle} tone="amber"/>
+                <StatCard title="Resolution submitted" value={analyticsStats.resolutionSubmitted} icon={CheckCircle2} tone="purple"/>
+                <StatCard title="Resolved and closed" value={analyticsStats.resolved} icon={CheckCircle2} tone="green"/>
+                <StatCard title="Reopened" value={analyticsStats.reopened} icon={AlertTriangle} tone="red"/>
+                <StatCard title="High priority open" value={analyticsStats.highPriority} icon={Zap} tone="red"/>
+                <StatCard title="Avg. resolution (hours)" value={analyticsStats.averageResolutionHours} icon={Clock3} tone="green"/>
+              </div>
+              <div className="analytics-grid">
+                <div className="card analytics-card analytics-chart-card"><h2>Monthly complaint trend</h2>
+                  {analyticsStats.monthlyTrend?.length ? <ResponsiveContainer width="100%" height={260}><BarChart data={analyticsStats.monthlyTrend} margin={{ top: 8, right: 12, left: -18, bottom: 4 }}><CartesianGrid strokeDasharray="3 3" vertical={false}/><XAxis dataKey="month" tick={{ fontSize: 12 }}/><YAxis allowDecimals={false} tick={{ fontSize: 12 }}/><Tooltip/><Bar dataKey="complaints" name="Complaints" fill="#3568d4" radius={[5,5,0,0]}/></BarChart></ResponsiveContainer> : <div className="chart-empty">No complaints in this date range.</div>}
+                </div>
+                <div className="card analytics-card analytics-chart-card"><h2>Department workload</h2>
+                  {analyticsStats.departmentStats?.length ? <ResponsiveContainer width="100%" height={260}><BarChart data={analyticsStats.departmentStats} layout="vertical" margin={{ top: 8, right: 12, left: 18, bottom: 4 }}><CartesianGrid strokeDasharray="3 3" horizontal={false}/><XAxis type="number" allowDecimals={false}/><YAxis type="category" dataKey="_id" width={110} tick={{ fontSize: 11 }}/><Tooltip/><Bar dataKey="total" name="Total" fill="#20a89a" radius={[0,5,5,0]}/></BarChart></ResponsiveContainer> : <div className="chart-empty">No department data for this date range.</div>}
+                </div>
+              </div>
+              <div className="analytics-grid analytics-lower-grid">
+                <div className="card analytics-card"><h2>Department performance</h2>
+                  {analyticsStats.departmentStats?.length ? <div className="table-wrap"><table><thead><tr><th>Department</th><th>Total</th><th>Open</th><th>Reopened</th></tr></thead><tbody>{analyticsStats.departmentStats.map(item=><tr key={item._id}><td>{item._id}</td><td>{item.total}</td><td>{item.open}</td><td>{item.reopened}</td></tr>)}</tbody></table></div> : <p className="analytics-empty">No department activity recorded.</p>}
+                </div>
+                <div className="card analytics-card"><h2>Frequently reported locations</h2>
+                  {analyticsStats.frequentLocations?.length ? analyticsStats.frequentLocations.map(item=><div className="bar-row" key={item._id}><span>{item._id}</span><div><i style={{width:`${Math.max(4, item.count / analyticsStats.frequentLocations[0].count * 100)}%`,background:'#3568d4'}}/></div><strong>{item.count}</strong></div>) : <p className="analytics-empty">No location data recorded.</p>}
+                </div>
+              </div>
+            </>}
+          </section>
+        )
       )}
 
       {(user?.role === 'department' || user?.role === 'admin') && ['Departments','Overview'].includes(activeNav) && complaints.length > 0 && (
         <section className="card status-manager">
           <div className="status-manager-heading"><h2>Post a student update</h2><p>Choose an assigned report, set its status, and explain what changed. The reporter receives a notification.</p></div>
           {selectedComplaintData && <p className="status-manager-selected"><strong>{selectedComplaintData.title}</strong><span>{selectedComplaintData.id} · Reported {formatDateTime(selectedComplaintData.createdAt)}</span></p>}
+          {user.role === 'admin' && selectedComplaintData?.agentResults?.analysis && <section className="ai-review-panel status-admin-review">
+            <h3>AI analysis and resolution suggestions</h3>
+            <p>{selectedComplaintData.agentResults.analysis.summary}</p>
+            <span>{selectedComplaintData.category} · {selectedComplaintData.priority} priority · {selectedComplaintData.department}</span>
+            <ol>{(selectedComplaintData.agentResults.action?.suggestedSteps || []).map(step => <li key={step}>{step}</li>)}</ol>
+            <small>Recommendations are advisory; verify them before taking action.</small>
+          </section>}
+          {user.role === 'admin' && selectedComplaintData?.agentResults?.verification?.possibleDuplicates?.length > 0 && <section className="related-complaints status-admin-review">
+            <h3>Potentially related complaints</h3>
+            {selectedComplaintData.agentResults.verification.possibleDuplicates.map(match => (
+              <div className="related-complaint" key={match.complaintId}>
+                <span><strong>{match.complaintId}</strong> · {match.title}<small>{match.location} · {match.status} · {Math.round(match.similarity * 100)}% match</small></span>
+                <button className="compact-button" disabled={linkingComplaintId === match.complaintId || selectedComplaintData.relatedComplaintIds?.includes(match.complaintId)} onClick={() => linkRelatedComplaint(selectedComplaintData, match.complaintId)}>{selectedComplaintData.relatedComplaintIds?.includes(match.complaintId) ? 'Linked' : linkingComplaintId === match.complaintId ? 'Linking…' : 'Link common issue'}</button>
+              </div>
+            ))}
+            {relationError && <p className="form-error">{relationError}</p>}
+          </section>}
           <label>Complaint
             <select value={selectedComplaint} onChange={event => { setSelectedComplaint(event.target.value); setStatus(''); setStatusNote(''); setStatusError(''); setStatusNotice('') }}>
               <option value="">Select an assigned complaint</option>
@@ -981,14 +1222,19 @@ function WorkspacePage({ activeNav, complaints, stats, user, onReport, onRefresh
           <label>New status
             <select value={status} onChange={event => { setStatus(event.target.value); setStatusError(''); setStatusNotice('') }}>
               <option value="">Choose status</option>
-              <option>Assigned</option><option>In Progress</option><option>Awaiting Student Confirmation</option><option>Reopened</option><option>Needs Department Review</option>
+              <option>Assigned</option><option>In Progress</option><option>Awaiting Reporter Information</option><option>Awaiting Student Confirmation</option><option>Reopened</option><option>Needs Department Review</option>
             </select>
           </label>
           <label className="status-manager-note">Update for the student
             <textarea value={statusNote} onChange={event => { setStatusNote(event.target.value); setStatusError(''); setStatusNotice('') }} placeholder="Explain what has been checked, what is being done, or what happens next." rows="3" />
           </label>
-          <label className="status-evidence-upload">Resolution images<input type="file" accept="image/jpeg,image/png,image/webp" multiple onChange={event => setStatusEvidence(Array.from(event.target.files || []).slice(0, 5))}/></label>
+          <ImageEvidencePicker label="Resolution images (optional)" evidence={statusEvidence} onChange={setStatusEvidence}/>
           <button className="primary-button status-publish-button" disabled={!selectedComplaint || !status || !statusNote.trim()} onClick={() => updateStatus(selectedComplaintData)}>Publish update</button>
+          {user.role === 'admin' && selectedComplaintData?.status === 'Awaiting Student Confirmation' && <div className="admin-verification-actions">
+            <span>Department resolution is awaiting verification.</span>
+            <button type="button" className="compact-button" onClick={() => verifyResolution(selectedComplaintData, true)}>Verify and close</button>
+            <button type="button" className="compact-button" onClick={() => verifyResolution(selectedComplaintData, false)}>Reopen issue</button>
+          </div>}
           {statusError && <p className="form-error status-feedback">{statusError}</p>}
           {statusNotice && <p className="status-success status-feedback">{statusNotice}</p>}
         </section>
@@ -1053,10 +1299,7 @@ function DepartmentResolutionAction({ item, onResolve }) {
         Resolution update for the student
         <textarea value={note} onChange={event => { setNote(event.target.value); setError('') }} placeholder="Describe the work completed and how the issue was addressed." rows="2" />
       </label>
-      <label className="resolution-evidence">
-        Add completion photos (optional)
-        <input type="file" accept="image/jpeg,image/png,image/webp" multiple onChange={event => { setEvidence(Array.from(event.target.files || []).slice(0, 5)); setError('') }} />
-      </label>
+      <ImageEvidencePicker className="resolution-evidence" label="Add completion photos (optional)" evidence={evidence} onChange={files => { setEvidence(files); setError('') }}/>
       <button className="primary-button resolution-submit" type="submit" disabled={submitting || !note.trim()}>
         <CheckCircle2 size={16} />{submitting ? 'Submitting…' : 'Submit resolution'}
       </button>
@@ -1070,16 +1313,133 @@ function StatCard({ title, value, icon: Icon, tone }) {
     <div className="stat-card">
       <div className={`stat-icon ${tone}`}><Icon size={20}/></div>
       <div className="stat-main"><p>{title}</p><div><strong>{value}</strong></div></div>
-      <button aria-label="More options"><MoreHorizontal size={17}/></button>
     </div>
   )
 }
 
-function ReportModal({ onClose, onSubmitted }) {
+function ImageEvidencePicker({ label, evidence, onChange, className = 'evidence-upload' }) {
+  const [error, setError] = useState('')
+  const previews = useMemo(() => evidence.map(file => ({ file, url: URL.createObjectURL(file) })), [evidence])
+
+  useEffect(() => () => previews.forEach(item => URL.revokeObjectURL(item.url)), [previews])
+
+  function addFiles(event) {
+    const selected = Array.from(event.target.files || [])
+    event.target.value = ''
+    const invalid = selected.find(file => !['image/jpeg', 'image/png', 'image/webp'].includes(file.type))
+    if (invalid) {
+      setError(`${invalid.name} is not a supported image. Use JPEG, PNG, or WebP.`)
+      return
+    }
+    const oversized = selected.find(file => file.size > 10 * 1024 * 1024)
+    if (oversized) {
+      setError(`${oversized.name} exceeds the 10 MB per-image limit.`)
+      return
+    }
+    const next = [...evidence, ...selected.filter(file => !evidence.some(existing =>
+      existing.name === file.name && existing.size === file.size && existing.lastModified === file.lastModified
+    ))]
+    if (next.length > 5) {
+      setError('You can attach up to 5 images.')
+      return
+    }
+    setError('')
+    onChange(next)
+  }
+
+  function removeFile(file) {
+    onChange(evidence.filter(item => item !== file))
+    setError('')
+  }
+
+  return (
+    <div className={`image-evidence-picker ${className}`}>
+      <label>{label}<input type="file" accept="image/jpeg,image/png,image/webp" multiple onChange={addFiles}/></label>
+      {previews.length > 0 && <div className="evidence-preview-grid">{previews.map(({ file, url }) => (
+        <div className="evidence-preview" key={`${file.name}-${file.lastModified}-${file.size}`}>
+          <img src={url} alt={`Preview of ${file.name}`}/>
+          <span title={file.name}>{file.name}</span>
+          <button type="button" onClick={() => removeFile(file)} aria-label={`Remove ${file.name}`}><X size={14}/></button>
+        </div>
+      ))}</div>}
+      {error && <p className="form-error" role="alert">{error}</p>}
+    </div>
+  )
+}
+
+function EvidenceGallery({ evidence = [] }) {
+  const evidenceKey = [...new Set(evidence)].join('\n')
+  const [items, setItems] = useState([])
+  const [error, setError] = useState('')
+
+  useEffect(() => {
+    const paths = evidenceKey ? evidenceKey.split('\n') : []
+    let active = true
+    const objectUrls = []
+    setItems([])
+    setError('')
+    if (!paths.length) return () => { active = false }
+    const token = localStorage.getItem('campusmind_token')
+    Promise.all(paths.map(async path => {
+      const response = await fetch(path, { headers: token ? { Authorization: `Bearer ${token}` } : {} })
+      if (!response.ok) throw new Error('An evidence image could not be loaded with your current access.')
+      const url = URL.createObjectURL(await response.blob())
+      objectUrls.push(url)
+      return { path, url }
+    })).then(results => {
+      if (active) setItems(results)
+      else objectUrls.forEach(url => URL.revokeObjectURL(url))
+    }).catch(loadError => {
+      objectUrls.forEach(url => URL.revokeObjectURL(url))
+      if (active) setError(loadError.message)
+    })
+    return () => {
+      active = false
+      objectUrls.forEach(url => URL.revokeObjectURL(url))
+    }
+  }, [evidenceKey])
+
+  if (!evidenceKey) return null
+  return <div className="evidence-gallery">
+    {items.map(item => <a href={item.url} target="_blank" rel="noreferrer" key={item.path}><img src={item.url} alt="Complaint evidence"/><span>Open image</span></a>)}
+    {error && <p className="form-error">{error}</p>}
+  </div>
+}
+
+function AdditionalInformationForm({ onSubmit }) {
+  const [note, setNote] = useState('')
+  const [error, setError] = useState('')
+  const [submitting, setSubmitting] = useState(false)
+
+  async function submit(event) {
+    event.preventDefault()
+    if (!note.trim()) return setError('Enter the requested information before sending.')
+    setSubmitting(true)
+    setError('')
+    try {
+      await onSubmit(note.trim())
+      setNote('')
+    } catch (submitError) {
+      setError(submitError.message)
+    } finally {
+      setSubmitting(false)
+    }
+  }
+
+  return <form className="additional-information-form" onSubmit={submit}>
+    <strong>The department requested more information</strong>
+    <textarea rows="3" maxLength="1000" value={note} onChange={event => setNote(event.target.value)} placeholder="Add the details the department asked for..." />
+    <button className="compact-button" type="submit" disabled={submitting || !note.trim()}>{submitting ? 'Sending…' : 'Send information'}</button>
+    {error && <p className="form-error" role="alert">{error}</p>}
+  </form>
+}
+
+function ReportModal({ onClose, onSubmitted, initialLocation, initialArea }) {
   const [description, setDescription] = useState('')
   const [department, setDepartment] = useState('AI recommended')
   const [category, setCategory] = useState('AI recommended')
-  const [location, setLocation] = useState('Block 1')
+  const [location, setLocation] = useState(() => locations.includes(initialLocation) ? initialLocation : 'Block 1')
+  const [area, setArea] = useState(initialArea || '')
   const [priority, setPriority] = useState('AI recommended')
   const [evidence, setEvidence] = useState([])
   const [submittedComplaintId, setSubmittedComplaintId] = useState('')
@@ -1096,6 +1456,7 @@ function ReportModal({ onClose, onSubmitted }) {
       form.append('title', description.trim().slice(0, 70))
       form.append('description', description.trim())
       form.append('location', location)
+      form.append('area', area.trim())
       form.append('department', department)
       form.append('priority', priority)
       form.append('category', category)
@@ -1123,10 +1484,9 @@ function ReportModal({ onClose, onSubmitted }) {
           <label>Department<select value={department} onChange={event => setDepartment(event.target.value)}><option>AI recommended</option>{departments.map(item => <option key={item.name}>{item.name}</option>)}</select></label>
           <label>Priority<select value={priority} onChange={event => setPriority(event.target.value)}><option>AI recommended</option><option>Critical</option><option>High</option><option>Medium</option><option>Low</option></select></label>
           <label>Location<select value={location} onChange={event => setLocation(event.target.value)}>{locations.map(item => <option key={item}>{item}</option>)}</select></label>
-          <label>Room / Area<input type="text" placeholder="e.g. Room 204" /></label>
+          <label>Room / Area<input type="text" maxLength="120" value={area} onChange={event => setArea(event.target.value)} placeholder="e.g. Room 204 or Laboratory" /></label>
         </div>
-        <label className="evidence-upload">Image evidence (up to 5 images)<input type="file" accept="image/jpeg,image/png,image/webp" multiple onChange={event => setEvidence(Array.from(event.target.files || []).slice(0, 5))}/></label>
-        {evidence.length > 0 && <p className="selected-files">{evidence.map(file => file.name).join(', ')}</p>}
+        <ImageEvidencePicker label="Image evidence (up to 5 images)" evidence={evidence} onChange={setEvidence}/>
         {error && <p className="form-error">{error}</p>}
         <div className="modal-actions"><button type="button" className="cancel-button" onClick={onClose}>Cancel</button><button type="submit" className="primary-button" disabled={submitting}>{submitting ? 'Submitting...' : 'Submit complaint'}</button></div>
         </>}
