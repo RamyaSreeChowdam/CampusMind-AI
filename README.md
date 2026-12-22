@@ -29,6 +29,7 @@ This can result in:
 
 CampusMind AI addresses these challenges through AI-driven automation and multi-agent coordination.
 Students can register themselves. Faculty, department, and administrator accounts can be provisioned by an authorized administrator from the in-app user management page; public registration still rejects privileged roles. Disabling accounts preserves existing complaint records.
+The sign-in screen provides Student, Faculty, Department / HOD, and Administrator portals. Portal selection is checked against the account's server-side role; HOD access uses a department account assigned to the relevant department.
 
 ## 💡 Key Features
 

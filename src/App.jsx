@@ -1709,6 +1709,7 @@ function ReportModal({ onClose, onSubmitted, initialLocation, initialArea }) {
 
 function AuthModal({ onClose, onAuthenticated }) {
   const [mode, setMode] = useState('login')
+  const [portal, setPortal] = useState('student')
   const [name, setName] = useState('')
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
@@ -1722,7 +1723,7 @@ function AuthModal({ onClose, onAuthenticated }) {
     try {
       const path = mode === 'login' ? '/api/auth/login' : '/api/auth/register'
       const body = mode === 'login'
-        ? { email, password }
+        ? { email, password, portal }
         : { name, email, password, role: 'student' }
       const auth = await fetch(path, {
         method: 'POST',
@@ -1760,6 +1761,11 @@ function AuthModal({ onClose, onAuthenticated }) {
           <p className="eyebrow">{mode === 'login' ? 'CAMPUS PORTAL' : 'NEW ACCOUNT'}</p>
           <h2>{mode === 'login' ? 'Welcome back' : 'Create your account'}</h2>
           <p className="auth-description">{mode === 'login' ? 'Sign in to your existing workspace.' : 'Create a student account. Staff accounts are provisioned by an administrator.'}</p>
+          {mode === 'login' && <div className="role-picker" role="group" aria-label="Choose your login portal">
+            {[['student', 'Student'], ['faculty', 'Faculty'], ['department', 'Department / HOD'], ['admin', 'Administrator']].map(([value, label]) => (
+              <button key={value} type="button" className={portal === value ? 'selected' : ''} aria-pressed={portal === value} onClick={() => { setPortal(value); setError('') }}>{label}</button>
+            ))}
+          </div>}
           {mode === 'register' && <label>Full name<input value={name} onChange={event => setName(event.target.value)} required placeholder="Enter your name" /></label>}
           <label>Email address<input type="email" value={email} onChange={event => setEmail(event.target.value)} required placeholder="name@college.edu" /></label>
           <label>Password<input type="password" value={password} onChange={event => setPassword(event.target.value)} required minLength="6" placeholder="Minimum 6 characters" /></label>
