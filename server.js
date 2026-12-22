@@ -468,6 +468,21 @@ async function deliverPendingNotifications() {
     const nextAttemptAt = needsRetry
       ? new Date(now.getTime() + Math.min(60, 2 ** Math.min(attempts, 6)) * 60 * 1000)
       : null
+    const channelUpdates = {}
+    if (canPush) {
+      channelUpdates['channels.push.status'] = pushSuccessCount ? 'Sent' : (pushError ? 'Failed' : 'Pending')
+      channelUpdates['channels.push.error'] = pushError || ''
+    }
+    if (canSms && !pushSuccessCount && !alreadyPushed) {
+      channelUpdates['channels.sms.status'] = smsResult.attempted ? 'Sent' : (smsError ? 'Failed' : 'Pending')
+      channelUpdates['channels.sms.error'] = smsError || ''
+      if (smsResult.sid) channelUpdates['channels.sms.providerId'] = smsResult.sid
+    }
+    if (canEmail) {
+      channelUpdates['channels.email.status'] = emailResult.attempted ? 'Sent' : (emailError ? 'Failed' : 'Pending')
+      channelUpdates['channels.email.error'] = emailError || ''
+      if (emailResult.id) channelUpdates['channels.email.providerId'] = emailResult.id
+    }
     await Notification.updateOne(
       { _id: notification._id, deliveryStatus: { $in: ['Pending', 'Sent'] } },
       {
@@ -475,14 +490,7 @@ async function deliverPendingNotifications() {
           deliveryStatus: deliveredToProvider ? 'Sent' : 'Pending',
           lastAttemptAt: now,
           nextAttemptAt,
-          'channels.push.status': pushSuccessCount ? 'Sent' : (pushError ? 'Failed' : 'Pending'),
-          'channels.push.error': pushError,
-          'channels.sms.status': smsResult.attempted ? 'Sent' : (smsError ? 'Failed' : 'Pending'),
-          'channels.sms.providerId': smsResult.sid,
-          'channels.sms.error': smsError,
-          'channels.email.status': emailResult.attempted ? 'Sent' : (emailError ? 'Failed' : 'Pending'),
-          'channels.email.providerId': emailResult.id,
-          'channels.email.error': emailError,
+          ...channelUpdates,
         },
         $inc: { deliveryAttempts: 1 },
       },
