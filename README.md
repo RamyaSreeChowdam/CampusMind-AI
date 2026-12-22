@@ -136,21 +136,21 @@ The application follows a modular architecture consisting of:
 - **Database Layer:** Stores users, complaints, tasks, incidents, and activity records.
 - **AI Layer:** Six specialized agents for intelligent complaint processing.
 - **Coordination Layer:** Central Coordinator Agent for multi-agent workflow management.
-- **Notification Layer:** In-app and email notifications.
+- **Notification Layer:** MongoDB-backed in-app notifications, optional Firebase Web Push, and optional Twilio SMS.
 
 ## 🛠️ Technology Stack
 
 | Component | Technology |
 |---|---|
-| Frontend | React.js, TypeScript |
-| UI Styling | Tailwind CSS |
-| Backend | Python, FastAPI |
-| Database | MongoDB |
-| AI | LLM-based Agent Reasoning |
-| Agent Orchestration | LangGraph / Equivalent |
-| Authentication | JWT |
-| Notifications | Email and In-App Notifications |
-| Visualization | Charts and Analytics |
+| Frontend | React 19, JavaScript, Vite |
+| UI Styling | CSS |
+| Backend | Node.js, Express 5 |
+| Database | MongoDB, Mongoose |
+| AI | Deterministic server-side analysis and routing rules |
+| Agent Orchestration | Central coordinator with six audited specialist agents |
+| Authentication | JWT and bcrypt |
+| Notifications | In-app/SSE; optional Firebase Web Push and Twilio SMS |
+| Visualization | Recharts |
 
 ## 🗄️ Database Collections
 
@@ -241,6 +241,14 @@ Evidence uploads accept up to five JPEG, PNG, or WebP images, each no larger tha
 
 Administrators can open **Campus Map** to print QR codes for configured buildings/facilities, or generate an additional room/laboratory QR by entering its area. QR links prefill the building and area in the report form; users still sign in before submitting. The current campus location list is defined in `src/App.jsx`. Map summaries, date-filtered analytics, monthly trends, workload, and resolution-time metrics are calculated from MongoDB records and do not expose reporter identities.
 
-The complaint activity history records submission, analysis, verification, department assignment and acceptance, work updates, additional-information requests/replies, resolution submission, and final verification/reopening. A department resolution remains pending until the reporter or an authorized administrator verifies it. Existing MongoDB documents remain valid; new `area`, `assignedStaffName`, and `relatedComplaintIds` fields are additive.
+The complaint activity history records submission, analysis, verification, department assignment and acceptance, work updates, additional-information requests/replies, resolution submission, final verification/reopening, and student satisfaction feedback. A department resolution remains pending until the reporter or an authorized administrator verifies it. Reporters can submit one 1–5 satisfaction rating and an optional comment after a complaint is closed. Progress and resolution updates require a note; closed or awaiting-verification complaints cannot be changed through the department status endpoint. Existing MongoDB documents remain valid; the new `area`, `assignedStaffName`, `relatedComplaintIds`, and `feedback` fields are additive.
 
-No new environment variables are required. Browser push delivery still depends on Firebase setup, granted browser permission, device settings, and internet connectivity. The server queues eligible notifications and retries provider failures; push acceptance does not guarantee immediate device delivery.
+No new environment variables are required. Production requires `MONGODB_URI` and `JWT_SECRET`. Optional push requires `FIREBASE_WEB_CONFIG`, `FIREBASE_VAPID_KEY`, and `FIREBASE_SERVICE_ACCOUNT_JSON`; optional SMS requires `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, and `TWILIO_FROM_NUMBER`. `DEPARTMENT_RESPONSE_INTERVAL_HOURS` and `DEPARTMENT_ESCALATION_INTERVAL_HOURS` configure reminder timing. Browser push delivery depends on Firebase setup, granted browser permission, device settings, and internet connectivity. The server queues eligible notifications and retries provider failures; push acceptance does not guarantee immediate device delivery.
+
+## Current limitations and release checks
+
+- Email delivery is not implemented. Notification channels currently include in-app/SSE and optional push/SMS.
+- AI recommendations use deterministic rules; no external LLM, autonomous execution, or AI provider credentials are configured. Staff remain responsible for review and action.
+- Staff and administrator accounts must be provisioned outside public registration. An in-app user/department administration console and complaint rejection workflow are not currently available.
+- The project has no automated end-to-end test suite. Validate student, department, and administrator accounts, notification providers, evidence access, and the complete close-and-feedback lifecycle in a staging deployment before production sign-off.
+- The installed-PWA prompt is shown only when supported by the browser. Background/device push requires Firebase configuration and explicit per-device permission; audible alerts require the app to be open.

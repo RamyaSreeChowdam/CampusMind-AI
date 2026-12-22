@@ -111,6 +111,12 @@ const complaintSchema = new Schema({
   timeline: [timelineSchema],
   agentResults: { type: Schema.Types.Mixed, default: {} },
   studentConfirmation: { type: Schema.Types.Mixed, default: null },
+  feedback: {
+    rating: { type: Number, min: 1, max: 5 },
+    comment: { type: String, trim: true, maxlength: 1000 },
+    submittedAt: Date,
+    userId: { type: Schema.Types.ObjectId, ref: 'CampusUser' },
+  },
 }, { timestamps: true })
 
 const agentExecutionSchema = new Schema({
@@ -956,16 +962,19 @@ app.patch('/api/complaints/:id/status', auth, requireRole('department', 'admin')
   try {
     if (!await validateImageUploads(req.files || [])) return res.status(400).json({ error: 'One or more evidence files are not valid images' })
     const { status, note = '' } = req.body
+    const updateNote = typeof note === 'string' ? note.trim() : ''
     const allowed = ['Assigned', 'In Progress', 'Awaiting Student Confirmation', 'Awaiting Reporter Information', 'Reopened', 'Needs Department Review']
     if (!allowed.includes(status)) {
       await removeUnattachedUploads(req.files || [])
       return res.status(400).json({ error: 'Department staff cannot close a complaint; request student confirmation instead' })
     }
-    if (status === 'Awaiting Reporter Information' && !String(note).trim()) {
+    if (!updateNote) {
       await removeUnattachedUploads(req.files || [])
-      return res.status(400).json({ error: 'Explain what additional information is needed from the reporter' })
+      return res.status(400).json({ error: status === 'Awaiting Reporter Information'
+        ? 'Explain what additional information is needed from the reporter'
+        : 'Add a progress or resolution note for the reporter' })
     }
-    if (String(note).length > 1000) {
+    if (updateNote.length > 1000) {
       await removeUnattachedUploads(req.files || [])
       return res.status(400).json({ error: 'Status notes must be 1,000 characters or fewer' })
     }
@@ -978,13 +987,17 @@ app.patch('/api/complaints/:id/status', auth, requireRole('department', 'admin')
       await removeUnattachedUploads(req.files || [])
       return res.status(403).json({ error: 'You cannot update another department’s complaint' })
     }
+    if (['Awaiting Student Confirmation', 'Closed'].includes(complaint.status)) {
+      await removeUnattachedUploads(req.files || [])
+      return res.status(409).json({ error: 'This complaint is awaiting reporter verification or is already closed' })
+    }
     const now = new Date()
     if (!complaint.departmentAcknowledgedAt) await recordDepartmentAcknowledgement(complaint, req.user)
     complaint.status = status
     complaint.timeline.push({
       status,
       at: now,
-      note: note || 'Status updated by authorized staff',
+      note: updateNote,
       actorId: req.user.sub,
       actorName: req.user.name,
       evidence: (req.files || []).map(file => `/api/evidence/${path.basename(file.path)}`),
@@ -1131,6 +1144,57 @@ app.post('/api/complaints/:id/verify', auth, requireRole('student', 'faculty', '
     }
     broadcast('complaint-updated', complaint)
     res.json({ complaint: complaintView(complaint) })
+  } catch (error) {
+    next(error)
+  }
+})
+
+app.post('/api/complaints/:id/feedback', auth, requireRole('student', 'faculty'), async (req, res, next) => {
+  try {
+    const rating = Number(req.body.rating)
+    if (!Number.isInteger(rating) || rating < 1 || rating > 5) {
+      return res.status(400).json({ error: 'Choose a satisfaction rating from 1 to 5' })
+    }
+    const comment = typeof req.body.comment === 'string' ? req.body.comment.trim() : ''
+    if (comment.length > 1000) return res.status(400).json({ error: 'Feedback comments must be 1,000 characters or fewer' })
+
+    const now = new Date()
+    const complaint = await Complaint.findOneAndUpdate({
+      complaintId: req.params.id,
+      organizationId: req.user.organizationId,
+      reporterId: req.user.sub,
+      status: 'Closed',
+      $or: [
+        { 'feedback.submittedAt': { $exists: false } },
+        { 'feedback.submittedAt': null },
+      ],
+    }, {
+      $set: {
+        feedback: { rating, comment, submittedAt: now, userId: req.user.sub },
+      },
+      $push: {
+        timeline: {
+          status: 'Feedback received',
+          at: now,
+          note: `Reporter submitted a ${rating}/5 satisfaction rating${comment ? `: ${comment}` : '.'}`,
+          actorId: req.user.sub,
+          actorName: req.user.name,
+        },
+      },
+    }, { new: true, runValidators: true })
+
+    if (!complaint) {
+      const existing = await Complaint.findOne({
+        complaintId: req.params.id,
+        organizationId: req.user.organizationId,
+        reporterId: req.user.sub,
+      }).select('status feedback.submittedAt').lean()
+      if (!existing) return res.status(404).json({ error: 'Complaint not found' })
+      if (existing.status !== 'Closed') return res.status(409).json({ error: 'Feedback is available after the complaint is closed' })
+      return res.status(409).json({ error: 'Feedback has already been submitted for this complaint' })
+    }
+    broadcast('complaint-updated', complaint)
+    res.status(201).json({ complaint: complaintView(complaint) })
   } catch (error) {
     next(error)
   }

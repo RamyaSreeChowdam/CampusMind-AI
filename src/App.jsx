@@ -66,13 +66,6 @@ async function api(path, options = {}) {
   return body
 }
 
-async function installApplication() {
-  if (!installPrompt) return
-  await installPrompt.prompt()
-  await installPrompt.userChoice
-  setInstallPrompt(null)
-}
-
 function formatDateTime(value) {
   const date = value ? new Date(value) : null
   if (!date || Number.isNaN(date.getTime())) return 'Time unavailable'
@@ -257,6 +250,13 @@ function App() {
     setUser(auth.user)
     setTokenReady(true)
     setShowAuth(false)
+  }
+
+  async function installApplication() {
+    if (!installPrompt) return
+    await installPrompt.prompt()
+    await installPrompt.userChoice
+    setInstallPrompt(null)
   }
 
   function logout() {
@@ -939,6 +939,9 @@ function WorkspacePage({ activeNav, complaints, stats, user, onReport, onRefresh
                         <button onClick={() => verifyResolution(item, false)}>Still an issue</button>
                       </div>
                     )}
+                    {item.status === 'Closed' && ['student', 'faculty'].includes(user?.role) && (
+                      <StudentFeedback item={item} onSubmitted={onRefresh} />
+                    )}
                   </article>
                 )
               })}
@@ -1303,6 +1306,62 @@ function DepartmentResolutionAction({ item, onResolve }) {
         <CheckCircle2 size={16} />{submitting ? 'Submitting…' : 'Submit resolution'}
       </button>
       {error && <p className="form-error resolution-error" role="alert">{error}</p>}
+    </form>
+  )
+}
+
+function StudentFeedback({ item, onSubmitted }) {
+  const [rating, setRating] = useState('')
+  const [comment, setComment] = useState('')
+  const [error, setError] = useState('')
+  const [submitting, setSubmitting] = useState(false)
+
+  if (item.feedback?.submittedAt) {
+    return (
+      <section className="student-feedback" aria-label="Submitted resolution feedback">
+        <strong>Your satisfaction rating: {item.feedback.rating}/5</strong>
+        {item.feedback.comment && <p>{item.feedback.comment}</p>}
+        <time>{formatDateTime(item.feedback.submittedAt)}</time>
+      </section>
+    )
+  }
+
+  async function submitFeedback(event) {
+    event.preventDefault()
+    if (!rating) {
+      setError('Choose a satisfaction rating before submitting.')
+      return
+    }
+    setSubmitting(true)
+    setError('')
+    try {
+      await api(`/api/complaints/${item.id}/feedback`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ rating: Number(rating), comment }),
+      })
+      await onSubmitted()
+    } catch (submitError) {
+      setError(submitError.message)
+    } finally {
+      setSubmitting(false)
+    }
+  }
+
+  return (
+    <form className="student-feedback" onSubmit={submitFeedback}>
+      <strong>How satisfied are you with this resolution?</strong>
+      <label>Rating
+        <select value={rating} onChange={event => { setRating(event.target.value); setError('') }} required>
+          <option value="">Select a rating</option>
+          {[5, 4, 3, 2, 1].map(value => <option value={value} key={value}>{value} / 5</option>)}
+        </select>
+      </label>
+      <label>Optional comment
+        <textarea value={comment} maxLength="1000" rows="2" onChange={event => setComment(event.target.value)} placeholder="Share anything else about the resolution." />
+      </label>
+      <button className="compact-button" type="submit" disabled={submitting || !rating}>{submitting ? 'Submitting…' : 'Submit feedback'}</button>
+      {error && <p className="form-error" role="alert">{error}</p>}
     </form>
   )
 }
