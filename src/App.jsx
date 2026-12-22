@@ -480,17 +480,6 @@ function App() {
               </button>
             ))}
           </section>
-          {item.status === 'Awaiting Reporter Information' && ['student', 'faculty'].includes(user?.role) && <AdditionalInformationForm
-            onSubmit={async note => {
-              await api(`/api/complaints/${item.id}/information`, {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ note }),
-              })
-              await onRefresh()
-            }}
-          />}
-
           <section className="stats-grid">
             <StatCard title="Total complaints" value={stats.total} change="" icon={ClipboardList} tone="purple" />
             <StatCard title="In progress" value={stats.inProgress} change="" icon={Clock3} tone="amber" />
@@ -911,6 +900,16 @@ function WorkspacePage({ activeNav, complaints, stats, user, onReport, onRefresh
                       <div><span>Priority</span><strong>{item.priority}</strong></div>
                     </div>
                     <p className="complaint-description">{item.description}</p>
+                    {item.status === 'Awaiting Reporter Information' && ['student', 'faculty'].includes(user?.role) && <AdditionalInformationForm
+                      onSubmit={async note => {
+                        await api(`/api/complaints/${item.id}/information`, {
+                          method: 'POST',
+                          headers: { 'Content-Type': 'application/json' },
+                          body: JSON.stringify({ note }),
+                        })
+                        await onRefresh()
+                      }}
+                    />}
                     <EvidenceGallery evidence={[...(item.evidence || []), ...(item.timeline || []).flatMap(entry => entry.evidence || [])]} />
                     <div className="student-latest-update">
                       <div className="student-update-icon"><Clock3 size={16}/></div>
