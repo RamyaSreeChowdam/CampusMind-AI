@@ -1442,3 +1442,109 @@ td{color:#596277}
     grid-template-columns: 1fr;
   }
 }
+
+.auth-main {
+  overflow-y: auto;
+}
+.auth-modal > label {
+  font-size: 13px;
+}
+.auth-modal input,
+.auth-modal select {
+  width: 100%;
+  min-height: 44px;
+  border-color: #cbd6e6;
+  color: var(--campus-text);
+  font-size: 14px;
+}
+.auth-modal input:focus-visible,
+.auth-modal select:focus-visible {
+  outline: 3px solid rgba(53,104,212,.16);
+  border-color: var(--campus-blue);
+}
+.auth-modal .role-picker button {
+  min-height: 44px;
+  border-color: #cbd6e6;
+  color: #52617b;
+  font-size: 12px;
+}
+.auth-modal .role-picker button.selected {
+  border-color: var(--campus-teal);
+  background: #e8f7f4;
+  color: #147c73;
+}
+.auth-password-control {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+.auth-password-control input {
+  padding-right: 48px;
+}
+.auth-password-toggle {
+  position: absolute;
+  right: 5px;
+  display: grid;
+  width: 38px;
+  height: 38px;
+  place-items: center;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: #65738b;
+  cursor: pointer;
+}
+.auth-password-toggle:hover {
+  background: #edf3ff;
+  color: var(--campus-blue);
+}
+.auth-password-toggle:focus-visible,
+.auth-modal .auth-switch:focus-visible,
+.auth-modal .role-picker button:focus-visible {
+  outline: 3px solid rgba(32,168,154,.25);
+  outline-offset: 2px;
+}
+.auth-password-hint {
+  color: var(--campus-muted);
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1.45;
+}
+.auth-modal .auth-success {
+  margin: 0 0 14px;
+  padding: 11px 12px;
+  border: 1px solid #b9e8dc;
+  border-radius: 9px;
+  background: #effaf6;
+  color: #157c69;
+  font-size: 13px;
+  line-height: 1.45;
+}
+.auth-modal .form-error {
+  margin: 0 0 12px;
+  font-size: 13px;
+  line-height: 1.45;
+}
+.auth-submit {
+  min-height: 46px;
+  background: linear-gradient(120deg, var(--campus-blue), var(--campus-teal));
+  font-size: 14px;
+}
+.auth-submit:disabled,
+.auth-switch:disabled {
+  cursor: wait;
+  opacity: .7;
+}
+@media(max-width:760px) {
+  .auth-main {
+    align-items: start;
+    padding: 64px 20px 24px;
+  }
+  .auth-modal {
+    margin: auto 0;
+  }
+  .auth-close {
+    top: 14px;
+    right: 14px;
+  }
+}

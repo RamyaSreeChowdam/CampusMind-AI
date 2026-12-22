@@ -5,7 +5,7 @@ import {
   BarChart3, Users, Settings, LifeBuoy, ChevronDown, ChevronRight,
   ArrowUpRight, Clock3, CheckCircle2, CircleDot, AlertTriangle,
   MapPin, X, Menu, GraduationCap, ShieldCheck, LogOut,
-  Cpu, BrainCircuit, Radio, Zap, Volume2, VolumeX, Home, Download, ArrowLeft,
+  Cpu, BrainCircuit, Radio, Zap, Volume2, VolumeX, Home, Download, ArrowLeft, Eye, EyeOff,
 } from 'lucide-react'
 import {
   AreaChart, Area, BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip,
@@ -248,6 +248,7 @@ function App() {
     localStorage.setItem('campusmind_token', auth.token)
     localStorage.setItem('campusmind_user', JSON.stringify(auth.user))
     setUser(auth.user)
+    setActiveNav(auth.user.role === 'department' ? 'Departments' : 'Overview')
     setTokenReady(true)
     setShowAuth(false)
   }
@@ -1714,18 +1715,37 @@ function AuthModal({ onClose, onAuthenticated }) {
   const [name, setName] = useState('')
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
+  const [confirmPassword, setConfirmPassword] = useState('')
+  const [passwordVisible, setPasswordVisible] = useState(false)
+  const [confirmPasswordVisible, setConfirmPasswordVisible] = useState(false)
   const [error, setError] = useState('')
+  const [success, setSuccess] = useState('')
   const [busy, setBusy] = useState(false)
 
   async function submit(event) {
     event.preventDefault()
     setError('')
+    setSuccess('')
+    if (mode === 'register') {
+      if (password !== confirmPassword) {
+        setError('Passwords do not match.')
+        return
+      }
+      if (password.length < 8 || password.length > 72
+        || !/[a-z]/.test(password)
+        || !/[A-Z]/.test(password)
+        || !/\d/.test(password)
+        || !/[^A-Za-z0-9]/.test(password)) {
+        setError('Use 8–72 characters with an uppercase letter, lowercase letter, number, and symbol.')
+        return
+      }
+    }
     setBusy(true)
     try {
       const path = mode === 'login' ? '/api/auth/login' : '/api/auth/register'
       const body = mode === 'login'
-        ? { name, email, password, portal, ...(portal === 'faculty' || portal === 'department' ? { department: branch } : {}) }
-        : { name, email, password, role: 'student' }
+        ? { ...(portal !== 'student' ? { name } : {}), email, password, portal, ...(portal === 'faculty' || portal === 'department' ? { department: branch } : {}) }
+        : { name, email, password, confirmPassword, role: 'student' }
       const auth = await fetch(path, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -1735,7 +1755,16 @@ function AuthModal({ onClose, onAuthenticated }) {
         if (!response.ok) throw new Error(data.error || 'Authentication failed')
         return data
       })
-      onAuthenticated(auth)
+      if (mode === 'register') {
+        setMode('login')
+        setName('')
+        setPassword('')
+        setConfirmPassword('')
+        setPortal('student')
+        setSuccess('Account created successfully. Sign in with your registered email and password.')
+      } else {
+        onAuthenticated(auth)
+      }
     } catch (authError) {
       setError(authError.message)
     } finally {
@@ -1761,7 +1790,8 @@ function AuthModal({ onClose, onAuthenticated }) {
         <form className="auth-modal" onSubmit={submit}>
           <p className="eyebrow">{mode === 'login' ? 'CAMPUS PORTAL' : 'NEW ACCOUNT'}</p>
           <h2>{mode === 'login' ? 'Welcome back' : 'Create your account'}</h2>
-          <p className="auth-description">{mode === 'login' ? 'Sign in to your existing workspace.' : 'Create a student account. Staff accounts are provisioned by an administrator.'}</p>
+          <p className="auth-description">{mode === 'login' ? 'Sign in to your existing workspace.' : 'Create a student account. Faculty and department accounts are provisioned by an administrator.'}</p>
+          {success && <p className="auth-success" role="status">{success}</p>}
           {mode === 'login' && <div className="role-picker" role="group" aria-label="Choose your login portal">
             {[['student', 'Student'], ['faculty', 'Faculty'], ['department', 'Department / HOD'], ['admin', 'Administrator']].map(([value, label]) => (
               <button key={value} type="button" className={portal === value ? 'selected' : ''} aria-pressed={portal === value} onClick={() => { setPortal(value); setError('') }}>{label}</button>
@@ -1772,12 +1802,24 @@ function AuthModal({ onClose, onAuthenticated }) {
               {departments.map(item => <option value={item.name} key={item.name}>{item.name}</option>)}
             </select>
           </label>}
-          <label>Full name<input value={name} maxLength="100" onChange={event => setName(event.target.value)} required placeholder={mode === 'login' ? 'Enter your registered full name' : 'Enter your name'} /></label>
-          <label>Email address<input type="email" value={email} onChange={event => setEmail(event.target.value)} required placeholder="name@college.edu" /></label>
-          <label>Password<input type="password" value={password} onChange={event => setPassword(event.target.value)} required minLength="6" placeholder="Minimum 6 characters" /></label>
-          {error && <p className="form-error">{error}</p>}
+          {(mode === 'register' || portal !== 'student') && <label>Full name<input autoComplete="name" value={name} maxLength="100" onChange={event => setName(event.target.value)} required placeholder="Enter your registered full name" /></label>}
+          <label>Email address<input type="email" autoComplete={mode === 'login' ? 'username' : 'email'} value={email} maxLength="254" onChange={event => setEmail(event.target.value)} required placeholder="name@college.edu" /></label>
+          <label className="auth-password-label">Password
+            <span className="auth-password-control">
+              <input type={passwordVisible ? 'text' : 'password'} autoComplete={mode === 'login' ? 'current-password' : 'new-password'} value={password} maxLength="72" onChange={event => setPassword(event.target.value)} required minLength={mode === 'register' ? '8' : undefined} placeholder={mode === 'register' ? 'Create a secure password' : 'Enter your password'} />
+              <button type="button" className="auth-password-toggle" aria-label={passwordVisible ? 'Hide password' : 'Show password'} onClick={() => setPasswordVisible(value => !value)}>{passwordVisible ? <EyeOff size={17}/> : <Eye size={17}/>}</button>
+            </span>
+            {mode === 'register' && <small className="auth-password-hint">8–72 characters, including uppercase, lowercase, a number, and a symbol.</small>}
+          </label>
+          {mode === 'register' && <label className="auth-password-label">Confirm password
+            <span className="auth-password-control">
+              <input type={confirmPasswordVisible ? 'text' : 'password'} autoComplete="new-password" value={confirmPassword} maxLength="72" onChange={event => setConfirmPassword(event.target.value)} required minLength="8" placeholder="Re-enter your password" />
+              <button type="button" className="auth-password-toggle" aria-label={confirmPasswordVisible ? 'Hide confirm password' : 'Show confirm password'} onClick={() => setConfirmPasswordVisible(value => !value)}>{confirmPasswordVisible ? <EyeOff size={17}/> : <Eye size={17}/>}</button>
+            </span>
+          </label>}
+          {error && <p className="form-error" role="alert">{error}</p>}
           <button className="primary-button auth-submit" type="submit" disabled={busy}>{busy ? 'Please wait...' : mode === 'login' ? 'Sign in' : 'Create account'}</button>
-          <button type="button" className="auth-switch" onClick={() => { setMode(mode === 'login' ? 'register' : 'login'); setError('') }}>
+          <button type="button" className="auth-switch" disabled={busy} onClick={() => { setMode(mode === 'login' ? 'register' : 'login'); setError(''); setSuccess(''); setConfirmPassword('') }}>
             {mode === 'login' ? 'New to CampusMind? Create an account' : 'Already have an account? Sign in'}
           </button>
         </form>

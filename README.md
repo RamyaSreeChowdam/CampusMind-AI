@@ -29,7 +29,7 @@ This can result in:
 
 CampusMind AI addresses these challenges through AI-driven automation and multi-agent coordination.
 Students can register themselves. Faculty, department, and administrator accounts can be provisioned by an authorized administrator from the in-app user management page; public registration still rejects privileged roles. Disabling accounts preserves existing complaint records.
-The sign-in screen provides Student, Faculty, Department / HOD, and Administrator portals and asks every user to enter their registered full name. Faculty and Department / HOD users also select their branch at sign-in; the server verifies the name, portal role, and assigned branch. HOD access uses a department account assigned to the relevant department.
+The sign-in screen provides Student, Faculty, Department / HOD, and Administrator portals. Students sign in with email and password; staff and administrators also enter their registered full name. Faculty and Department / HOD users select their branch, which the server checks against the account. Student registration requires a confirmed password of 8–72 characters with uppercase, lowercase, a number, and a symbol. HOD access uses a department account assigned to the relevant department.
 
 ## 💡 Key Features
 

@@ -638,9 +638,26 @@ function userView(user) {
 
 app.post('/api/auth/register', async (req, res, next) => {
   try {
-    const { name, email, password, role = 'student' } = req.body
-    if (!name?.trim() || !email || !password || password.length < 6) {
-      return res.status(400).json({ error: 'Name, valid email, and a 6-character password are required' })
+    const name = typeof req.body.name === 'string' ? req.body.name.trim() : ''
+    const email = typeof req.body.email === 'string' ? req.body.email.trim().toLowerCase() : ''
+    const password = typeof req.body.password === 'string' ? req.body.password : ''
+    const confirmPassword = typeof req.body.confirmPassword === 'string' ? req.body.confirmPassword : ''
+    const role = req.body.role || 'student'
+    if (!name || name.length > 100) {
+      return res.status(400).json({ error: 'Enter your name (up to 100 characters)' })
+    }
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || email.length > 254) {
+      return res.status(400).json({ error: 'Enter a valid email address' })
+    }
+    if (password !== confirmPassword) {
+      return res.status(400).json({ error: 'Passwords do not match' })
+    }
+    if (password.length < 8 || password.length > 72 || Buffer.byteLength(password, 'utf8') > 72
+      || !/[a-z]/.test(password)
+      || !/[A-Z]/.test(password)
+      || !/\d/.test(password)
+      || !/[^A-Za-z0-9]/.test(password)) {
+      return res.status(400).json({ error: 'Password must be 8–72 characters with an uppercase letter, lowercase letter, number, and symbol' })
     }
     if (role !== 'student') return res.status(403).json({ error: 'Staff and administrator accounts must be provisioned by an authorized administrator' })
     const passwordHash = await bcrypt.hash(password, 10)
@@ -673,7 +690,7 @@ app.post('/api/auth/login', async (req, res, next) => {
     if (req.body.portal !== undefined && !Object.prototype.hasOwnProperty.call(portalRoles, req.body.portal)) {
       return res.status(400).json({ error: 'Select a valid login portal' })
     }
-    if (req.body.portal && (!loginName || loginName.length > 100)) {
+    if (req.body.portal && req.body.portal !== 'student' && (!loginName || loginName.length > 100)) {
       return res.status(400).json({ error: 'Enter the full name registered to this account' })
     }
     if (['faculty', 'department'].includes(req.body.portal) && !DEPARTMENTS.includes(req.body.department)) {
@@ -683,7 +700,7 @@ app.post('/api/auth/login', async (req, res, next) => {
     if (!user || user.isActive === false || !(await bcrypt.compare(req.body.password || '', user.passwordHash))) {
       return res.status(401).json({ error: 'Incorrect email or password' })
     }
-    if (req.body.portal && loginName.toLowerCase() !== user.name.trim().replace(/\s+/g, ' ').toLowerCase()) {
+    if (req.body.portal && req.body.portal !== 'student' && loginName.toLowerCase() !== user.name.trim().replace(/\s+/g, ' ').toLowerCase()) {
       return res.status(401).json({ error: 'Incorrect name, email, or password' })
     }
     if (req.body.portal && user.role !== portalRoles[req.body.portal]) {
