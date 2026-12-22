@@ -265,7 +265,7 @@ function App() {
     setUser(null)
     setTokenReady(false)
     setComplaints([])
-    setStats({ total: 0, inProgress: 0, resolved: 0, attention: 0 })
+    setStats({ total: 0, inProgress: 0, resolved: 0, rejected: 0, attention: 0 })
     setNotifications([])
     setSelectedComplaintId('')
     setToastNotification(null)
@@ -396,6 +396,7 @@ function App() {
           <p className="nav-label">Management</p>
           <button className="nav-item" onClick={() => navigateTo('Departments')}><Users size={19} /><span>Departments</span></button>
           <button className="nav-item" onClick={() => navigateTo('Analytics')}><BarChart3 size={19} /><span>Analytics</span></button>
+          {user?.role === 'admin' && <button className={`nav-item ${activeNav === 'Users' ? 'active' : ''}`} onClick={() => navigateTo('Users')}><Users size={19} /><span>Manage users</span></button>}
         </nav>
         <div className="sidebar-footer">
           <button className="nav-item" onClick={() => navigateTo('Help & Support')}><LifeBuoy size={19} /><span>Help & Support</span></button>
@@ -485,6 +486,7 @@ function App() {
             <StatCard title="In progress" value={stats.inProgress} change="" icon={Clock3} tone="amber" />
             <StatCard title="Resolved" value={stats.resolved} change="" icon={CheckCircle2} tone="green" />
             <StatCard title="Needs attention" value={stats.attention} change="" icon={AlertTriangle} tone="red" />
+            <StatCard title="Rejected" value={stats.rejected || 0} icon={X} tone="red" />
             {['department', 'admin'].includes(user?.role) && <StatCard title="Overdue" value={stats.overdue || 0} change="" icon={Clock3} tone="red" />}
           </section>
 
@@ -632,6 +634,7 @@ function NotificationSettings({ user: savedUser, soundEnabled, onToggleSound, on
   const [phone, setPhone] = useState(savedUser.phone || '')
   const [smsEnabled, setSmsEnabled] = useState(savedUser.notificationPreferences?.smsEnabled === true)
   const [pushEnabled, setPushEnabled] = useState(savedUser.notificationPreferences?.pushEnabled !== false)
+  const [emailEnabled, setEmailEnabled] = useState(savedUser.notificationPreferences?.emailEnabled === true)
   const [saveMessage, setSaveMessage] = useState('')
   const [saving, setSaving] = useState(false)
 
@@ -643,13 +646,13 @@ function NotificationSettings({ user: savedUser, soundEnabled, onToggleSound, on
       await api('/api/notifications/preferences', {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ phone, smsEnabled, pushEnabled }),
+        body: JSON.stringify({ phone, smsEnabled, pushEnabled, emailEnabled }),
       })
       const user = JSON.parse(localStorage.getItem('campusmind_user') || '{}')
       localStorage.setItem('campusmind_user', JSON.stringify({
         ...user,
         phone,
-        notificationPreferences: { ...user.notificationPreferences, smsEnabled, pushEnabled },
+        notificationPreferences: { ...user.notificationPreferences, smsEnabled, pushEnabled, emailEnabled },
       }))
       setSaveMessage('Notification preferences saved.')
     } catch (error) {
@@ -666,12 +669,14 @@ function NotificationSettings({ user: savedUser, soundEnabled, onToggleSound, on
       <div className="preference-row"><span>Push notifications</span><button type="button" className="compact-button" onClick={onEnablePush}>Enable on this device</button></div>
       <label className="sms-consent"><input type="checkbox" checked={pushEnabled} onChange={event => setPushEnabled(event.target.checked)} /> Allow push notifications to registered devices</label>
       <form onSubmit={saveSmsPreference}>
+        <label className="sms-consent"><input type="checkbox" checked={emailEnabled} onChange={event => setEmailEnabled(event.target.checked)} /> Email me complaint updates</label>
         <label>SMS phone number<input type="tel" inputMode="tel" autoComplete="tel" placeholder="+15551234567" value={phone} onChange={event => setPhone(event.target.value)} /></label>
         <label className="sms-consent"><input type="checkbox" checked={smsEnabled} onChange={event => setSmsEnabled(event.target.checked)} /> Send SMS fallback alerts to this number</label>
         <button type="submit" className="compact-button" disabled={saving}>{saving ? 'Saving…' : 'Save notification preferences'}</button>
       </form>
       {(pushStatus || saveMessage) && <p className="notification-feedback" role="status">{saveMessage || pushStatus}</p>}
       <p className="settings-note">SMS is sent only with your opt-in and when the SMS gateway is configured. Carrier rates may apply.</p>
+      <p className="settings-note">Email is sent only with your opt-in and when the administrator configures the Resend provider.</p>
     </section>
   )
 }
@@ -854,6 +859,7 @@ function WorkspacePage({ activeNav, complaints, stats, user, onReport, onRefresh
     'AI Insights': 'AI Operations',
     'Departments': 'Department Management',
     'Analytics': 'Campus Analytics',
+    'Users': 'User management',
     'Help & Support': 'Help & Support',
     'Settings': 'Settings',
   }
@@ -864,7 +870,7 @@ function WorkspacePage({ activeNav, complaints, stats, user, onReport, onRefresh
     ...mapRecords.flatMap(record => Object.keys(record.categories || {})),
   ]))
   const visibleQueueComplaints = complaints.filter(item => {
-    if (queueFilter === 'Overdue') return item.departmentResponseDueAt && new Date(item.departmentResponseDueAt) <= new Date() && !item.departmentAcknowledgedAt && item.status !== 'Closed'
+    if (queueFilter === 'Overdue') return item.departmentResponseDueAt && new Date(item.departmentResponseDueAt) <= new Date() && !item.departmentAcknowledgedAt && !['Closed', 'Rejected'].includes(item.status)
     if (queueFilter === 'In Progress') return item.status === 'In Progress'
     if (queueFilter === 'Resolved') return ['Closed', 'Awaiting Student Confirmation'].includes(item.status)
     if (queueFilter === 'New') return item.status === 'Assigned' && !item.departmentFirstResponseAt
@@ -900,6 +906,12 @@ function WorkspacePage({ activeNav, complaints, stats, user, onReport, onRefresh
                       <div><span>Priority</span><strong>{item.priority}</strong></div>
                     </div>
                     <p className="complaint-description">{item.description}</p>
+                    {item.status === 'Rejected' && (
+                      <div className="rejection-reason">
+                        <strong>This complaint was rejected</strong>
+                        <p>{update?.note || 'No rejection reason was recorded. Contact campus support for help.'}</p>
+                      </div>
+                    )}
                     {item.status === 'Awaiting Reporter Information' && ['student', 'faculty'].includes(user?.role) && <AdditionalInformationForm
                       onSubmit={async note => {
                         await api(`/api/complaints/${item.id}/information`, {
@@ -1147,7 +1159,7 @@ function WorkspacePage({ activeNav, complaints, stats, user, onReport, onRefresh
             )}
           </section>
         ) : (
-          <div className="department-grid">{departments.map(department => { const assigned = complaints.filter(item => item.department === department.name); const DepartmentIcon = department.icon; return <article className="card department-card" key={department.name}><div className="department-card-head"><span className="department-logo" style={{ '--department-color': department.color }}><DepartmentIcon size={19} strokeWidth={1.9} /></span><strong>{department.name}</strong></div><div className="department-metrics"><div><strong>{assigned.length}</strong><span>Total</span></div><div><strong>{assigned.filter(item => item.status !== 'Closed').length}</strong><span>Open</span></div></div>{user?.role === 'admin' ? <button className="compact-button" onClick={onRefresh}>Refresh workload</button> : null}</article>})}</div>
+          <div className="department-grid">{departments.map(department => { const assigned = complaints.filter(item => item.department === department.name); const DepartmentIcon = department.icon; return <article className="card department-card" key={department.name}><div className="department-card-head"><span className="department-logo" style={{ '--department-color': department.color }}><DepartmentIcon size={19} strokeWidth={1.9} /></span><strong>{department.name}</strong></div><div className="department-metrics"><div><strong>{assigned.length}</strong><span>Total</span></div><div><strong>{assigned.filter(item => !['Closed', 'Rejected'].includes(item.status)).length}</strong><span>Open</span></div></div>{user?.role === 'admin' ? <button className="compact-button" onClick={onRefresh}>Refresh workload</button> : null}</article>})}</div>
         )
       )}
 
@@ -1169,6 +1181,7 @@ function WorkspacePage({ activeNav, complaints, stats, user, onReport, onRefresh
                 <StatCard title="Pending review" value={analyticsStats.pending} icon={AlertTriangle} tone="amber"/>
                 <StatCard title="Resolution submitted" value={analyticsStats.resolutionSubmitted} icon={CheckCircle2} tone="purple"/>
                 <StatCard title="Resolved and closed" value={analyticsStats.resolved} icon={CheckCircle2} tone="green"/>
+                <StatCard title="Rejected" value={analyticsStats.rejected} icon={X} tone="red"/>
                 <StatCard title="Reopened" value={analyticsStats.reopened} icon={AlertTriangle} tone="red"/>
                 <StatCard title="High priority open" value={analyticsStats.highPriority} icon={Zap} tone="red"/>
                 <StatCard title="Avg. resolution (hours)" value={analyticsStats.averageResolutionHours} icon={Clock3} tone="green"/>
@@ -1225,10 +1238,11 @@ function WorkspacePage({ activeNav, complaints, stats, user, onReport, onRefresh
             <select value={status} onChange={event => { setStatus(event.target.value); setStatusError(''); setStatusNotice('') }}>
               <option value="">Choose status</option>
               <option>Assigned</option><option>In Progress</option><option>Awaiting Reporter Information</option><option>Awaiting Student Confirmation</option><option>Reopened</option><option>Needs Department Review</option>
+              {user.role === 'admin' && <option>Rejected</option>}
             </select>
           </label>
-          <label className="status-manager-note">Update for the student
-            <textarea value={statusNote} onChange={event => { setStatusNote(event.target.value); setStatusError(''); setStatusNotice('') }} placeholder="Explain what has been checked, what is being done, or what happens next." rows="3" />
+          <label className="status-manager-note">{status === 'Rejected' ? 'Reason for rejection' : 'Update for the student'}
+            <textarea value={statusNote} onChange={event => { setStatusNote(event.target.value); setStatusError(''); setStatusNotice('') }} placeholder={status === 'Rejected' ? 'Explain why this report cannot be accepted and what the student can do next.' : 'Explain what has been checked, what is being done, or what happens next.'} rows="3" />
           </label>
           <ImageEvidencePicker label="Resolution images (optional)" evidence={statusEvidence} onChange={setStatusEvidence}/>
           <button className="primary-button status-publish-button" disabled={!selectedComplaint || !status || !statusNote.trim()} onClick={() => updateStatus(selectedComplaintData)}>Publish update</button>
@@ -1243,8 +1257,148 @@ function WorkspacePage({ activeNav, complaints, stats, user, onReport, onRefresh
       )}
 
       {activeNav === 'Settings' && <div className="card settings-card"><h2>Profile & preferences</h2>{user ? <><div><p><strong>Name:</strong> {user.name}</p><p><strong>Email:</strong> {user.email}</p><p><strong>Role:</strong> {user.role}</p>{user.department && <p><strong>Department:</strong> {user.department}</p>}</div><NotificationSettings user={user} soundEnabled={soundEnabled} onToggleSound={onToggleSound} onEnablePush={onEnablePush} pushStatus={pushStatus}/></> : <p>Please sign in to manage profile settings.</p>}</div>}
+      {activeNav === 'Users' && user?.role === 'admin' && <AdminUserManagement user={user} />}
       {activeNav === 'Help & Support' && <div className="card settings-card"><h2>Help & Support</h2><p>Use “Report a Problem” to submit a complaint. Authentication is required to preserve ownership and authorized status updates.</p><button className="compact-button" onClick={onSignIn}>Open sign-in</button></div>}
     </div>
+  )
+}
+
+function AdminUserManagement({ user: currentUser }) {
+  const [users, setUsers] = useState([])
+  const [edits, setEdits] = useState({})
+  const [form, setForm] = useState({ name: '', email: '', password: '', role: 'department', department: departments[0].name })
+  const [loading, setLoading] = useState(true)
+  const [saving, setSaving] = useState(false)
+  const [savingUserId, setSavingUserId] = useState('')
+  const [error, setError] = useState('')
+  const [notice, setNotice] = useState('')
+
+  async function reloadUsers() {
+    const data = await api('/api/admin/users')
+    setUsers(data.users)
+    setEdits(Object.fromEntries(data.users.map(user => [user.id, {
+      name: user.name,
+      role: user.role,
+      department: user.department || '',
+      isActive: user.isActive !== false,
+    }])))
+    setLoading(false)
+  }
+
+  useEffect(() => {
+    reloadUsers().catch(loadError => {
+      setError(loadError.message)
+      setLoading(false)
+    })
+  }, [])
+
+  function updateUserEdit(userId, key, value) {
+    setEdits(current => ({
+      ...current,
+      [userId]: {
+        ...current[userId],
+        [key]: value,
+        ...(key === 'role' && !['department', 'faculty'].includes(value) ? { department: '' } : {}),
+      },
+    }))
+  }
+
+  async function createUser(event) {
+    event.preventDefault()
+    setSaving(true)
+    setError('')
+    setNotice('')
+    try {
+      await api('/api/admin/users', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          name: form.name,
+          email: form.email,
+          password: form.password,
+          role: form.role,
+          department: ['department', 'faculty'].includes(form.role) ? form.department : '',
+        }),
+      })
+      setForm({ name: '', email: '', password: '', role: 'department', department: departments[0].name })
+      await reloadUsers()
+      setNotice('Account created. Share the temporary password with the user securely.')
+    } catch (createError) {
+      setError(createError.message)
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  async function saveUser(user) {
+    const edit = edits[user.id]
+    if (!edit) return
+    setSavingUserId(user.id)
+    setError('')
+    setNotice('')
+    try {
+      await api(`/api/admin/users/${user.id}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(edit),
+      })
+      await reloadUsers()
+      setNotice(`Saved changes for ${edit.name}.`)
+    } catch (saveError) {
+      setError(saveError.message)
+    } finally {
+      setSavingUserId('')
+    }
+  }
+
+  return (
+    <section className="admin-user-management">
+      <div className="card admin-user-create">
+        <div className="card-header"><div><h2>Provision a campus account</h2><p>Staff and administrator access is created by an authorized administrator.</p></div></div>
+        <form onSubmit={createUser}>
+          <label>Full name<input value={form.name} maxLength="100" required onChange={event => setForm(current => ({ ...current, name: event.target.value }))} /></label>
+          <label>Email<input type="email" autoComplete="email" value={form.email} maxLength="254" required onChange={event => setForm(current => ({ ...current, email: event.target.value }))} /></label>
+          <label>Temporary password<input type="password" autoComplete="new-password" value={form.password} minLength="8" maxLength="128" required onChange={event => setForm(current => ({ ...current, password: event.target.value }))} /></label>
+          <label>Role<select value={form.role} onChange={event => setForm(current => ({ ...current, role: event.target.value }))}>
+            <option value="department">Department staff</option><option value="faculty">Faculty</option><option value="student">Student</option><option value="admin">Administrator</option>
+          </select></label>
+          {['department', 'faculty'].includes(form.role) && <label>Department<select value={form.department} onChange={event => setForm(current => ({ ...current, department: event.target.value }))}>
+            {departments.map(item => <option value={item.name} key={item.name}>{item.name}</option>)}
+          </select></label>}
+          <button type="submit" className="primary-button" disabled={saving}>{saving ? 'Creating…' : 'Create account'}</button>
+        </form>
+      </div>
+      <div className="card admin-user-list">
+        <div className="card-header"><div><h2>Campus users</h2><p>{users.length} account(s), with passwords and device tokens kept private.</p></div><button className="link-button" type="button" onClick={() => reloadUsers().catch(loadError => setError(loadError.message))}>Refresh</button></div>
+        {error && <p className="form-error" role="alert">{error}</p>}
+        {notice && <p className="status-success" role="status">{notice}</p>}
+        {loading ? <p className="admin-user-message">Loading accounts…</p> : users.length === 0 ? <p className="admin-user-message">No campus accounts found.</p> : (
+          <div className="table-wrap">
+            <table className="admin-user-table">
+              <thead><tr><th>User</th><th>Role</th><th>Department</th><th>Account</th><th>Action</th></tr></thead>
+              <tbody>{users.map(user => {
+                const edit = edits[user.id]
+                const isSelf = user.id === currentUser?.id
+                return <tr key={user.id}>
+                  <td><input aria-label={`Name for ${user.email}`} value={edit?.name || ''} maxLength="100" onChange={event => updateUserEdit(user.id, 'name', event.target.value)} /><small>{user.email}</small></td>
+                  <td><select aria-label={`Role for ${user.name}`} value={edit?.role || user.role} onChange={event => updateUserEdit(user.id, 'role', event.target.value)}>
+                    <option value="student">Student</option><option value="faculty">Faculty</option><option value="department">Department</option><option value="admin">Admin</option>
+                  </select></td>
+                  <td>{['department', 'faculty'].includes(edit?.role) ? <select aria-label={`Department for ${user.name}`} value={edit.department} onChange={event => updateUserEdit(user.id, 'department', event.target.value)}>
+                    <option value="">Select department</option>{departments.map(item => <option value={item.name} key={item.name}>{item.name}</option>)}
+                  </select> : '—'}</td>
+                  <td><select aria-label={`Account status for ${user.name}`} value={edit?.isActive ? 'active' : 'disabled'} disabled={isSelf} onChange={event => updateUserEdit(user.id, 'isActive', event.target.value === 'active')}>
+                    <option value="active">Active</option><option value="disabled">Disabled</option>
+                  </select></td>
+                  <td><button className="compact-button" type="button" disabled={savingUserId === user.id} onClick={() => saveUser(user)}>{savingUserId === user.id ? 'Saving…' : 'Save'}</button></td>
+                </tr>
+              })}</tbody>
+            </table>
+          </div>
+        )}
+        <p className="settings-note">Disabling an account preserves its complaints and immediately blocks future API access and live event connections.</p>
+      </div>
+    </section>
   )
 }
 

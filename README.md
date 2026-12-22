@@ -28,7 +28,7 @@ This can result in:
 - Delayed resolution and accountability.
 
 CampusMind AI addresses these challenges through AI-driven automation and multi-agent coordination.
-Students can register themselves. Faculty, department, and administrator accounts must be provisioned by an authorized administrator; public registration rejects privileged roles. Existing accounts and records are retained.
+Students can register themselves. Faculty, department, and administrator accounts can be provisioned by an authorized administrator from the in-app user management page; public registration still rejects privileged roles. Disabling accounts preserves existing complaint records.
 
 ## 💡 Key Features
 
@@ -229,6 +229,8 @@ Firebase Cloud Messaging is optional. To enable Android Chrome and supported ins
 
 SMS fallback uses Twilio when configured. Set `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, and `TWILIO_FROM_NUMBER` on the server. Users must enter a phone number in international format and explicitly opt in under Settings. Carrier charges may apply.
 
+Email updates use the optional Resend API integration. Set `RESEND_API_KEY` and a verified sender address in `EMAIL_FROM` in Render (or local `.env`), then users can opt in under Settings. Email notifications are queued with other channels and are not sent until both provider variables are configured.
+
 Notification records are queued in MongoDB when delivery providers are unavailable. `Pending` means queued, `Sent` means accepted by a delivery provider, `Delivered` is recorded only after the open web app confirms receipt, and `Read`/`Acknowledged` represent user actions. FCM acceptance alone is not reported as device delivery. Failed eligible sends retry with backoff; device-offline delivery depends on Firebase's push service and device reconnection.
 
 Department response reminders use `DEPARTMENT_RESPONSE_INTERVAL_HOURS` (24 by default). Unacknowledged complaints are escalated to configured admin accounts after `DEPARTMENT_ESCALATION_INTERVAL_HOURS` (48 by default); each escalation is retained in the complaint's escalation history.
@@ -241,14 +243,14 @@ Evidence uploads accept up to five JPEG, PNG, or WebP images, each no larger tha
 
 Administrators can open **Campus Map** to print QR codes for configured buildings/facilities, or generate an additional room/laboratory QR by entering its area. QR links prefill the building and area in the report form; users still sign in before submitting. The current campus location list is defined in `src/App.jsx`. Map summaries, date-filtered analytics, monthly trends, workload, and resolution-time metrics are calculated from MongoDB records and do not expose reporter identities.
 
-The complaint activity history records submission, analysis, verification, department assignment and acceptance, work updates, additional-information requests/replies, resolution submission, final verification/reopening, and student satisfaction feedback. A department resolution remains pending until the reporter or an authorized administrator verifies it. Reporters can submit one 1–5 satisfaction rating and an optional comment after a complaint is closed. Progress and resolution updates require a note; closed or awaiting-verification complaints cannot be changed through the department status endpoint. Existing MongoDB documents remain valid; the new `area`, `assignedStaffName`, `relatedComplaintIds`, and `feedback` fields are additive.
+The complaint activity history records submission, analysis, verification, department assignment and acceptance, work updates, additional-information requests/replies, resolution submission, final verification/reopening, rejection reasons, and student satisfaction feedback. A department resolution remains pending until the reporter or an authorized administrator verifies it. Reporters can submit one 1–5 satisfaction rating and an optional comment after a complaint is closed. Progress and resolution updates require a note; administrators can reject an active complaint only with a reason. Closed, rejected, or awaiting-verification complaints cannot be changed through the status endpoint. Existing MongoDB documents remain valid; the new `area`, `assignedStaffName`, `relatedComplaintIds`, and `feedback` fields are additive.
 
-No new environment variables are required. Production requires `MONGODB_URI` and `JWT_SECRET`. Optional push requires `FIREBASE_WEB_CONFIG`, `FIREBASE_VAPID_KEY`, and `FIREBASE_SERVICE_ACCOUNT_JSON`; optional SMS requires `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, and `TWILIO_FROM_NUMBER`. `DEPARTMENT_RESPONSE_INTERVAL_HOURS` and `DEPARTMENT_ESCALATION_INTERVAL_HOURS` configure reminder timing. Browser push delivery depends on Firebase setup, granted browser permission, device settings, and internet connectivity. The server queues eligible notifications and retries provider failures; push acceptance does not guarantee immediate device delivery.
+Production requires `MONGODB_URI` and `JWT_SECRET`. Optional push requires `FIREBASE_WEB_CONFIG`, `FIREBASE_VAPID_KEY`, and `FIREBASE_SERVICE_ACCOUNT_JSON`; optional SMS requires `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, and `TWILIO_FROM_NUMBER`; optional email requires `RESEND_API_KEY` and `EMAIL_FROM`. `DEPARTMENT_RESPONSE_INTERVAL_HOURS` and `DEPARTMENT_ESCALATION_INTERVAL_HOURS` configure reminder timing. Browser push delivery depends on Firebase setup, granted browser permission, device settings, and internet connectivity. The server queues eligible notifications and retries provider failures; push acceptance does not guarantee immediate device delivery.
 
 ## Current limitations and release checks
 
-- Email delivery is not implemented. Notification channels currently include in-app/SSE and optional push/SMS.
+- Email is optional and requires a verified Resend sender and configured credentials; users must opt in.
 - AI recommendations use deterministic rules; no external LLM, autonomous execution, or AI provider credentials are configured. Staff remain responsible for review and action.
-- Staff and administrator accounts must be provisioned outside public registration. An in-app user/department administration console and complaint rejection workflow are not currently available.
+- The administrator console supports account provisioning, role/department changes, and disabling accounts; disabling preserves user and complaint records. Department names remain configured in the application rather than managed as database entities.
 - The project has no automated end-to-end test suite. Validate student, department, and administrator accounts, notification providers, evidence access, and the complete close-and-feedback lifecycle in a staging deployment before production sign-off.
 - The installed-PWA prompt is shown only when supported by the browser. Background/device push requires Firebase configuration and explicit per-device permission; audible alerts require the app to be open.

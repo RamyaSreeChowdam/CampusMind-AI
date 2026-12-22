@@ -60,9 +60,11 @@ const userSchema = new Schema({
   role: { type: String, required: true, enum: ['student', 'faculty', 'department', 'admin'] },
   department: String,
   phone: String,
+  isActive: { type: Boolean, default: true },
   notificationPreferences: {
     pushEnabled: { type: Boolean, default: true },
     smsEnabled: { type: Boolean, default: false },
+    emailEnabled: { type: Boolean, default: false },
   },
   pushTokens: [{
     token: { type: String, required: true },
@@ -272,6 +274,15 @@ function broadcastUserNotification(user, notification) {
   }
 }
 
+function closeUserEventStreams(userId) {
+  for (const client of sseClients) {
+    if (client.user.sub === String(userId)) {
+      sseClients.delete(client)
+      client.res.end()
+    }
+  }
+}
+
 async function createNotification(user, complaint, details) {
   const dedupeKey = `${complaint.complaintId}:${details.type}:${details.dedupeId || ''}:${user._id}`
   try {
@@ -288,7 +299,7 @@ async function createNotification(user, complaint, details) {
           dedupeKey,
           title: details.title,
           message: details.message,
-          channels: { push: { status: 'Pending' }, sms: { status: 'Pending' } },
+          channels: { push: { status: 'Pending' }, sms: { status: 'Pending' }, email: { status: 'Pending' } },
         },
       },
       { upsert: true },
@@ -333,27 +344,75 @@ async function sendSmsFallback(user, notification) {
   return { attempted: true, sid: result.sid }
 }
 
+function escapeHtml(value) {
+  return String(value).replace(/[&<>"']/g, character => ({
+    '&': '&amp;',
+    '<': '&lt;',
+    '>': '&gt;',
+    '"': '&quot;',
+    "'": '&#39;',
+  })[character])
+}
+
+async function sendEmailNotification(user, notification) {
+  const { RESEND_API_KEY, EMAIL_FROM } = process.env
+  if (!user.email || !RESEND_API_KEY || !EMAIL_FROM || user.notificationPreferences?.emailEnabled !== true) {
+    return { attempted: false }
+  }
+  const response = await fetch('https://api.resend.com/emails', {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${RESEND_API_KEY}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({
+      from: EMAIL_FROM,
+      to: [user.email],
+      subject: notification.title,
+      text: `${notification.title}\n\n${notification.message}`,
+      html: `<main><h1>${escapeHtml(notification.title)}</h1><p>${escapeHtml(notification.message)}</p></main>`,
+    }),
+  })
+  const result = await response.json().catch(() => ({}))
+  if (!response.ok) throw new Error(result.message || `Resend email failed with status ${response.status}`)
+  return { attempted: true, id: result.id }
+}
+
 async function deliverPendingNotifications() {
   if (mongoose.connection.readyState !== 1) return
   const now = new Date()
   const pending = await Notification.find({
-    deliveryStatus: 'Pending',
-    $or: [{ nextAttemptAt: null }, { nextAttemptAt: { $lte: now } }],
+    $or: [
+      {
+        deliveryStatus: 'Pending',
+        $or: [{ nextAttemptAt: null }, { nextAttemptAt: { $lte: now } }],
+      },
+      {
+        deliveryStatus: 'Sent',
+        nextAttemptAt: { $lte: now },
+      },
+    ],
   }).sort({ createdAt: 1 }).limit(50).lean()
 
   for (const notification of pending) {
     const user = await User.findOne({
       _id: notification.userId,
       organizationId: notification.organizationId,
-    }).select('phone notificationPreferences pushTokens').lean()
+      isActive: { $ne: false },
+    }).select('email phone notificationPreferences pushTokens').lean()
     if (!user) continue
 
     let pushSuccessCount = 0
     let pushError
-    const canPush = firebaseMessaging && user.notificationPreferences?.pushEnabled !== false && user.pushTokens?.length
+    const alreadyPushed = notification.channels?.push?.status === 'Sent'
+    const canPush = firebaseMessaging && user.notificationPreferences?.pushEnabled !== false
+      && user.pushTokens?.length && !alreadyPushed
     const canSms = user.phone && user.notificationPreferences?.smsEnabled === true
       && process.env.TWILIO_ACCOUNT_SID && process.env.TWILIO_AUTH_TOKEN && process.env.TWILIO_FROM_NUMBER
-    if (!canPush && !canSms) continue
+      && !alreadyPushed && notification.channels?.sms?.status !== 'Sent'
+    const canEmail = user.email && user.notificationPreferences?.emailEnabled === true
+      && process.env.RESEND_API_KEY && process.env.EMAIL_FROM && notification.channels?.email?.status !== 'Sent'
+    if (!canPush && !canSms && !canEmail) continue
     if (canPush) {
       const tokens = user.pushTokens.map(item => item.token)
       try {
@@ -383,7 +442,7 @@ async function deliverPendingNotifications() {
 
     let smsResult = { attempted: false }
     let smsError
-    if (!pushSuccessCount) {
+    if (!pushSuccessCount && !alreadyPushed && canSms) {
       try {
         smsResult = await sendSmsFallback(user, notification)
       } catch (error) {
@@ -391,11 +450,26 @@ async function deliverPendingNotifications() {
       }
     }
 
+    let emailResult = { attempted: false }
+    let emailError
+    if (canEmail) {
+      try {
+        emailResult = await sendEmailNotification(user, notification)
+      } catch (error) {
+        emailError = error.message
+      }
+    }
+
+    const deliveredToProvider = pushSuccessCount > 0 || smsResult.attempted || emailResult.attempted
+    const needsRetry = (canPush && !pushSuccessCount)
+      || (canSms && !pushSuccessCount && !smsResult.attempted)
+      || (canEmail && !emailResult.attempted)
     const attempts = (notification.deliveryAttempts || 0) + 1
-    const deliveredToProvider = pushSuccessCount > 0 || smsResult.attempted
-    const nextAttemptAt = deliveredToProvider ? null : new Date(now.getTime() + Math.min(60, 2 ** Math.min(attempts, 6)) * 60 * 1000)
+    const nextAttemptAt = needsRetry
+      ? new Date(now.getTime() + Math.min(60, 2 ** Math.min(attempts, 6)) * 60 * 1000)
+      : null
     await Notification.updateOne(
-      { _id: notification._id, deliveryStatus: 'Pending' },
+      { _id: notification._id, deliveryStatus: { $in: ['Pending', 'Sent'] } },
       {
         $set: {
           deliveryStatus: deliveredToProvider ? 'Sent' : 'Pending',
@@ -406,6 +480,9 @@ async function deliverPendingNotifications() {
           'channels.sms.status': smsResult.attempted ? 'Sent' : (smsError ? 'Failed' : 'Pending'),
           'channels.sms.providerId': smsResult.sid,
           'channels.sms.error': smsError,
+          'channels.email.status': emailResult.attempted ? 'Sent' : (emailError ? 'Failed' : 'Pending'),
+          'channels.email.providerId': emailResult.id,
+          'channels.email.error': emailError,
         },
         $inc: { deliveryAttempts: 1 },
       },
@@ -422,7 +499,7 @@ async function sendDepartmentReminders() {
     departmentAcknowledgedAt: null,
     departmentFirstResponseAt: null,
     departmentReminderSentAt: null,
-    status: { $ne: 'Closed' },
+    status: { $nin: ['Closed', 'Rejected'] },
   }).limit(100)
 
   for (const complaint of overdueComplaints) {
@@ -430,6 +507,7 @@ async function sendDepartmentReminders() {
       organizationId: complaint.organizationId,
       role: 'department',
       department: complaint.department,
+      isActive: { $ne: false },
     }).select('_id')
     if (!departmentUsers.length) continue
 
@@ -439,7 +517,7 @@ async function sendDepartmentReminders() {
         departmentAcknowledgedAt: null,
         departmentFirstResponseAt: null,
         departmentReminderSentAt: null,
-        status: { $ne: 'Closed' },
+        status: { $nin: ['Closed', 'Rejected'] },
       },
       { departmentReminderSentAt: now },
       { new: true },
@@ -469,10 +547,10 @@ async function sendDepartmentReminders() {
     departmentAcknowledgedAt: null,
     departmentFirstResponseAt: null,
     escalationLevels: { $ne: 'admin' },
-    status: { $ne: 'Closed' },
+    status: { $nin: ['Closed', 'Rejected'] },
   }).limit(100)
   for (const complaint of escalatedComplaints) {
-    const admins = await User.find({ organizationId: complaint.organizationId, role: 'admin' }).select('_id organizationId').lean()
+    const admins = await User.find({ organizationId: complaint.organizationId, role: 'admin', isActive: { $ne: false } }).select('_id organizationId').lean()
     if (!admins.length) continue
     for (const admin of admins) {
       await createNotification(admin, complaint, {
@@ -505,13 +583,27 @@ const notificationWorkerTimer = setInterval(async () => {
 }, retryIntervalMs)
 notificationWorkerTimer.unref()
 
-function auth(req, res, next) {
+async function auth(req, res, next) {
   const header = req.headers.authorization
   if (!header?.startsWith('Bearer ')) return res.status(401).json({ error: 'Authentication required' })
   try {
-    req.user = jwt.verify(header.slice(7), jwtSecret)
-    next()
-  } catch {
+    const claims = jwt.verify(header.slice(7), jwtSecret)
+    const account = await User.findOne({
+      _id: claims.sub,
+      organizationId: claims.organizationId,
+    }).select('name role department isActive').lean()
+    if (!account || account.isActive === false) {
+      return res.status(401).json({ error: 'This account is unavailable or has been disabled' })
+    }
+    req.user = {
+      ...claims,
+      name: account.name,
+      role: account.role,
+      department: account.department,
+    }
+    return next()
+  } catch (error) {
+    if (error.name !== 'JsonWebTokenError' && error.name !== 'TokenExpiredError') return next(error)
     res.status(401).json({ error: 'Invalid or expired session' })
   }
 }
@@ -531,6 +623,7 @@ function userView(user) {
     role: user.role,
     department: user.department,
     phone: user.phone || '',
+    isActive: user.isActive !== false,
     notificationPreferences: user.notificationPreferences,
   }
 }
@@ -567,7 +660,7 @@ app.post('/api/auth/register', async (req, res, next) => {
 app.post('/api/auth/login', async (req, res, next) => {
   try {
     const user = await User.findOne({ email: String(req.body.email || '').toLowerCase().trim() })
-    if (!user || !(await bcrypt.compare(req.body.password || '', user.passwordHash))) {
+    if (!user || user.isActive === false || !(await bcrypt.compare(req.body.password || '', user.passwordHash))) {
       return res.status(401).json({ error: 'Incorrect email or password' })
     }
     const token = jwt.sign({
@@ -583,27 +676,141 @@ app.post('/api/auth/login', async (req, res, next) => {
   }
 })
 
-app.get('/api/events', (req, res) => {
+app.get('/api/events', async (req, res) => {
   const token = req.query.token
-  if (!token) return res.status(401).end()
-  let user
+  if (typeof token !== 'string' || !token) return res.status(401).end()
   try {
-    user = jwt.verify(token, jwtSecret)
-  } catch {
+    const claims = jwt.verify(token, jwtSecret)
+    const account = await User.findOne({
+      _id: claims.sub,
+      organizationId: claims.organizationId,
+      isActive: { $ne: false },
+    }).select('name role department').lean()
+    if (!account) return res.status(401).end()
+    const user = { ...claims, name: account.name, role: account.role, department: account.department }
+    res.setHeader('Content-Type', 'text/event-stream')
+    res.setHeader('Cache-Control', 'no-cache')
+    res.setHeader('Connection', 'keep-alive')
+    res.flushHeaders()
+    res.write(`event: connected\ndata: ${JSON.stringify({ connected: true })}\n\n`)
+    const client = { user, res }
+    sseClients.add(client)
+    req.on('close', () => sseClients.delete(client))
+  } catch (error) {
+    if (error.name !== 'JsonWebTokenError' && error.name !== 'TokenExpiredError') {
+      console.error(`Event stream authentication failed: ${error.message}`)
+      return res.status(500).end()
+    }
     return res.status(401).end()
   }
-  res.setHeader('Content-Type', 'text/event-stream')
-  res.setHeader('Cache-Control', 'no-cache')
-  res.setHeader('Connection', 'keep-alive')
-  res.flushHeaders()
-  res.write(`event: connected\ndata: ${JSON.stringify({ connected: true })}\n\n`)
-  const client = { user, res }
-  sseClients.add(client)
-  req.on('close', () => sseClients.delete(client))
 })
 
 app.get('/api/departments', auth, (req, res) => {
   res.json({ departments: DEPARTMENTS })
+})
+
+app.get('/api/admin/users', auth, requireRole('admin'), async (req, res, next) => {
+  try {
+    const users = await User.find({ organizationId: req.user.organizationId })
+      .select('name email role department phone isActive notificationPreferences')
+      .sort({ name: 1 })
+      .limit(500)
+      .lean()
+    res.json({ users: users.map(user => userView(user)) })
+  } catch (error) {
+    next(error)
+  }
+})
+
+app.post('/api/admin/users', auth, requireRole('admin'), async (req, res, next) => {
+  try {
+    const name = typeof req.body.name === 'string' ? req.body.name.trim() : ''
+    const email = typeof req.body.email === 'string' ? req.body.email.trim().toLowerCase() : ''
+    const password = typeof req.body.password === 'string' ? req.body.password : ''
+    const role = req.body.role
+    const department = typeof req.body.department === 'string' ? req.body.department.trim() : ''
+    if (!name || name.length > 100 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || email.length > 254) {
+      return res.status(400).json({ error: 'Enter a name (up to 100 characters) and a valid email address' })
+    }
+    if (password.length < 8 || password.length > 128) {
+      return res.status(400).json({ error: 'Set a temporary password between 8 and 128 characters' })
+    }
+    if (!['student', 'faculty', 'department', 'admin'].includes(role)) {
+      return res.status(400).json({ error: 'Select a valid account role' })
+    }
+    if (role === 'department' && !DEPARTMENTS.includes(department)) {
+      return res.status(400).json({ error: 'Department accounts must be assigned to a valid department' })
+    }
+    if (['student', 'admin'].includes(role) && department) {
+      return res.status(400).json({ error: 'Student and administrator accounts cannot be assigned to a department' })
+    }
+    if (role === 'faculty' && department && !DEPARTMENTS.includes(department)) {
+      return res.status(400).json({ error: 'Select a valid department for this faculty member' })
+    }
+
+    const user = await User.create({
+      name,
+      email,
+      passwordHash: await bcrypt.hash(password, 10),
+      role,
+      department: department || undefined,
+      organizationId: req.user.organizationId,
+      isActive: true,
+    })
+    res.status(201).json({ user: userView(user) })
+  } catch (error) {
+    if (error.code === 11000) return res.status(409).json({ error: 'An account already exists for this email' })
+    next(error)
+  }
+})
+
+app.patch('/api/admin/users/:id', auth, requireRole('admin'), async (req, res, next) => {
+  try {
+    if (!mongoose.Types.ObjectId.isValid(req.params.id)) return res.status(400).json({ error: 'Invalid account ID' })
+    const user = await User.findOne({ _id: req.params.id, organizationId: req.user.organizationId })
+    if (!user) return res.status(404).json({ error: 'User not found' })
+
+    const { name, role, department, isActive } = req.body
+    const nextName = name === undefined ? user.name : (typeof name === 'string' ? name.trim() : '')
+    const nextRole = role === undefined ? user.role : role
+    const nextDepartment = department === undefined ? user.department : (typeof department === 'string' ? department.trim() : '')
+    const nextIsActive = isActive === undefined ? user.isActive !== false : isActive
+    if (!nextName || nextName.length > 100) return res.status(400).json({ error: 'Name must be between 1 and 100 characters' })
+    if (!['student', 'faculty', 'department', 'admin'].includes(nextRole)) return res.status(400).json({ error: 'Select a valid account role' })
+    if (typeof nextIsActive !== 'boolean') return res.status(400).json({ error: 'Account status must be active or disabled' })
+    if (nextRole === 'department' && !DEPARTMENTS.includes(nextDepartment)) {
+      return res.status(400).json({ error: 'Department accounts must be assigned to a valid department' })
+    }
+    if (['student', 'admin'].includes(nextRole) && nextDepartment) {
+      return res.status(400).json({ error: 'Student and administrator accounts cannot be assigned to a department' })
+    }
+    if (nextRole === 'faculty' && nextDepartment && !DEPARTMENTS.includes(nextDepartment)) {
+      return res.status(400).json({ error: 'Select a valid department for this faculty member' })
+    }
+
+    const isSelf = String(user._id) === req.user.sub
+    if (isSelf && (!nextIsActive || nextRole !== 'admin')) {
+      return res.status(409).json({ error: 'You cannot disable or demote your own administrator account' })
+    }
+    if (user.role === 'admin' && user.isActive !== false && (nextRole !== 'admin' || !nextIsActive)) {
+      const activeAdmins = await User.countDocuments({
+        organizationId: req.user.organizationId,
+        role: 'admin',
+        isActive: { $ne: false },
+      })
+      if (activeAdmins <= 1) return res.status(409).json({ error: 'At least one active administrator must remain' })
+    }
+
+    user.name = nextName
+    user.role = nextRole
+    user.department = nextRole === 'department' || nextRole === 'faculty' ? (nextDepartment || undefined) : undefined
+    user.isActive = nextIsActive
+    await user.save()
+    closeUserEventStreams(user._id)
+    res.json({ user: userView(user) })
+  } catch (error) {
+    next(error)
+  }
 })
 
 function complaintScope(user) {
@@ -736,7 +943,7 @@ app.get('/api/map', auth, async (req, res, next) => {
       {
         $facet: {
           totals: [
-            { $group: { _id: '$location', total: { $sum: 1 }, active: { $sum: { $cond: [{ $eq: ['$status', 'Closed'] }, 0, 1] } } } },
+            { $group: { _id: '$location', total: { $sum: 1 }, active: { $sum: { $cond: [{ $in: ['$status', ['Closed', 'Rejected']] }, 0, 1] } } } },
           ],
           statuses: [
             { $group: { _id: { location: '$location', status: '$status' }, count: { $sum: 1 } } },
@@ -934,6 +1141,7 @@ app.post('/api/complaints', auth, upload.array('evidence', 5), async (req, res, 
         organizationId: complaint.organizationId,
         role: 'department',
         department: complaint.department,
+        isActive: { $ne: false },
       }).select('_id organizationId')
       if (departmentUsers.length) {
         const departmentNotification = {
@@ -964,6 +1172,7 @@ app.patch('/api/complaints/:id/status', auth, requireRole('department', 'admin')
     const { status, note = '' } = req.body
     const updateNote = typeof note === 'string' ? note.trim() : ''
     const allowed = ['Assigned', 'In Progress', 'Awaiting Student Confirmation', 'Awaiting Reporter Information', 'Reopened', 'Needs Department Review']
+    if (req.user.role === 'admin') allowed.push('Rejected')
     if (!allowed.includes(status)) {
       await removeUnattachedUploads(req.files || [])
       return res.status(400).json({ error: 'Department staff cannot close a complaint; request student confirmation instead' })
@@ -987,12 +1196,12 @@ app.patch('/api/complaints/:id/status', auth, requireRole('department', 'admin')
       await removeUnattachedUploads(req.files || [])
       return res.status(403).json({ error: 'You cannot update another department’s complaint' })
     }
-    if (['Awaiting Student Confirmation', 'Closed'].includes(complaint.status)) {
+    if (['Awaiting Student Confirmation', 'Closed', 'Rejected'].includes(complaint.status)) {
       await removeUnattachedUploads(req.files || [])
-      return res.status(409).json({ error: 'This complaint is awaiting reporter verification or is already closed' })
+      return res.status(409).json({ error: 'This complaint is awaiting reporter verification or has reached a final status' })
     }
     const now = new Date()
-    if (!complaint.departmentAcknowledgedAt) await recordDepartmentAcknowledgement(complaint, req.user)
+    if (status !== 'Rejected' && !complaint.departmentAcknowledgedAt) await recordDepartmentAcknowledgement(complaint, req.user)
     complaint.status = status
     complaint.timeline.push({
       status,
@@ -1008,14 +1217,18 @@ app.patch('/api/complaints/:id/status', auth, requireRole('department', 'admin')
     if (reporter) await createNotification(reporter, complaint, {
       type: status === 'Awaiting Reporter Information' ? 'additional_information_requested' : `complaint_status_${status.replaceAll(' ', '_').toLowerCase()}`,
       dedupeId: String(now.getTime()),
-      title: status === 'Awaiting Student Confirmation'
-        ? 'Resolution confirmation needed'
+      title: status === 'Rejected'
+        ? 'Complaint rejected'
+        : status === 'Awaiting Student Confirmation'
+          ? 'Resolution confirmation needed'
+          : status === 'Awaiting Reporter Information'
+            ? 'Additional information requested'
+            : 'Complaint updated',
+      message: status === 'Rejected'
+        ? `${complaint.complaintId} was rejected. Reason: ${updateNote}`
         : status === 'Awaiting Reporter Information'
-          ? 'Additional information requested'
-          : 'Complaint updated',
-      message: status === 'Awaiting Reporter Information'
-        ? `${complaint.complaintId}: ${String(note).trim()}`
-        : `${complaint.complaintId} is now ${status}.`,
+          ? `${complaint.complaintId}: ${updateNote}`
+          : `${complaint.complaintId} is now ${status}.`,
     })
     broadcast('complaint-updated', complaint)
     res.json({ complaint: complaintView(complaint) })
@@ -1047,6 +1260,7 @@ app.get('/api/department/staff', auth, requireRole('department', 'admin'), async
       organizationId: req.user.organizationId,
       department,
       role: { $in: ['department', 'faculty'] },
+      isActive: { $ne: false },
     }).select('_id name email role').sort({ name: 1 }).lean()
     res.json({ staff: staff.map(item => ({ id: String(item._id), name: item.name, email: item.email, role: item.role })) })
   } catch (error) {
@@ -1067,6 +1281,7 @@ app.patch('/api/complaints/:id/assignee', auth, requireRole('department', 'admin
       organizationId: complaint.organizationId,
       department: complaint.department,
       role: { $in: ['department', 'faculty'] },
+      isActive: { $ne: false },
     }).select('_id name').lean() : null
     if (staffId && !staff) return res.status(400).json({ error: 'Select a staff member in the assigned department' })
     complaint.assignedStaffId = staff?._id || null
@@ -1134,6 +1349,7 @@ app.post('/api/complaints/:id/verify', auth, requireRole('student', 'faculty', '
         organizationId: complaint.organizationId,
         role: 'department',
         department: complaint.department,
+        isActive: { $ne: false },
       }).select('_id organizationId')
       for (const departmentUser of departmentUsers) await createNotification(departmentUser, complaint, {
         type: 'complaint_reopened',
@@ -1227,6 +1443,7 @@ app.post('/api/complaints/:id/information', auth, requireRole('student', 'facult
       organizationId: complaint.organizationId,
       role: 'department',
       department: complaint.department,
+      isActive: { $ne: false },
     }).select('_id organizationId')
     for (const departmentUser of departmentUsers) await createNotification(departmentUser, complaint, {
       type: 'additional_information_received',
@@ -1295,7 +1512,7 @@ app.get('/api/stats', auth, async (req, res, next) => {
     const trendStart = new Date()
     trendStart.setUTCDate(trendStart.getUTCDate() - 6)
     trendStart.setUTCHours(0, 0, 0, 0)
-    const [total, inProgress, resolved, attention, overdue, trendRows, reopened, highPriority, pending, resolutionSubmitted, departmentRows, locationRows, resolutionRows, monthlyRows] = await Promise.all([
+    const [total, inProgress, resolved, rejected, attention, overdue, trendRows, reopened, highPriority, pending, resolutionSubmitted, departmentRows, locationRows, resolutionRows, monthlyRows] = await Promise.all([
       Complaint.countDocuments(dateScope),
       Complaint.countDocuments({
         ...dateScope,
@@ -1305,13 +1522,18 @@ app.get('/api/stats', auth, async (req, res, next) => {
         ],
       }),
       Complaint.countDocuments({ ...dateScope, status: 'Closed' }),
-      Complaint.countDocuments({ ...dateScope, $or: [{ priority: 'Critical' }, { status: { $in: ['Needs Department Review', 'Awaiting Student Confirmation', 'Reopened'] } }] }),
+      Complaint.countDocuments({ ...dateScope, status: 'Rejected' }),
+      Complaint.countDocuments({
+        ...dateScope,
+        status: { $nin: ['Closed', 'Rejected'] },
+        $or: [{ priority: 'Critical' }, { status: { $in: ['Needs Department Review', 'Awaiting Student Confirmation', 'Reopened'] } }],
+      }),
       Complaint.countDocuments({
         ...dateScope,
         departmentResponseDueAt: { $lte: new Date() },
         departmentAcknowledgedAt: null,
         departmentFirstResponseAt: null,
-        status: { $ne: 'Closed' },
+        status: { $nin: ['Closed', 'Rejected'] },
       }),
       Complaint.aggregate([
         { $match: { ...dateScope, 'timeline.at': { $gte: trendStart } } },
@@ -1326,7 +1548,7 @@ app.get('/api/stats', auth, async (req, res, next) => {
         },
       ]),
       Complaint.countDocuments({ ...dateScope, status: 'Reopened' }),
-      Complaint.countDocuments({ ...dateScope, priority: { $in: ['Critical', 'High'] }, status: { $ne: 'Closed' } }),
+      Complaint.countDocuments({ ...dateScope, priority: { $in: ['Critical', 'High'] }, status: { $nin: ['Closed', 'Rejected'] } }),
       Complaint.countDocuments({
         ...dateScope,
         $or: [
@@ -1337,7 +1559,7 @@ app.get('/api/stats', auth, async (req, res, next) => {
       Complaint.countDocuments({ ...dateScope, status: 'Awaiting Student Confirmation' }),
       Complaint.aggregate([
         { $match: dateScope },
-        { $group: { _id: '$department', total: { $sum: 1 }, open: { $sum: { $cond: [{ $ne: ['$status', 'Closed'] }, 1, 0] } }, reopened: { $sum: { $cond: [{ $eq: ['$status', 'Reopened'] }, 1, 0] } } } },
+        { $group: { _id: '$department', total: { $sum: 1 }, open: { $sum: { $cond: [{ $in: ['$status', ['Closed', 'Rejected']] }, 0, 1] } }, reopened: { $sum: { $cond: [{ $eq: ['$status', 'Reopened'] }, 1, 0] } } } },
         { $sort: { total: -1 } },
       ]),
       Complaint.aggregate([
@@ -1367,7 +1589,7 @@ app.get('/api/stats', auth, async (req, res, next) => {
       return { name: day.toLocaleDateString('en', { weekday: 'short', timeZone: 'UTC' }), new: row?.new || 0, resolved: row?.resolved || 0 }
     })
     res.json({
-      total, inProgress, resolved, attention, overdue, reopened, highPriority, pending, resolutionSubmitted,
+      total, inProgress, resolved, rejected, attention, overdue, reopened, highPriority, pending, resolutionSubmitted,
       averageResolutionHours: resolutionRows[0]?.averageMs ? Number((resolutionRows[0].averageMs / 3600000).toFixed(1)) : 0,
       departmentStats: departmentRows,
       frequentLocations: locationRows,
@@ -1459,7 +1681,7 @@ app.get('/api/notifications/preferences', auth, async (req, res, next) => {
     if (!user) return res.status(404).json({ error: 'User not found' })
     res.json({
       phone: user.phone || '',
-      preferences: user.notificationPreferences || { pushEnabled: true, smsEnabled: false },
+      preferences: user.notificationPreferences || { pushEnabled: true, smsEnabled: false, emailEnabled: false },
     })
   } catch (error) {
     next(error)
@@ -1507,6 +1729,7 @@ app.patch('/api/notifications/preferences', auth, async (req, res, next) => {
     const unset = {}
     if (typeof req.body.pushEnabled === 'boolean') updates['notificationPreferences.pushEnabled'] = req.body.pushEnabled
     if (typeof req.body.smsEnabled === 'boolean') updates['notificationPreferences.smsEnabled'] = req.body.smsEnabled
+    if (typeof req.body.emailEnabled === 'boolean') updates['notificationPreferences.emailEnabled'] = req.body.emailEnabled
     if (req.body.phone !== undefined) {
       const phone = String(req.body.phone).trim()
       if (phone && !/^\+[1-9]\d{7,14}$/.test(phone)) return res.status(400).json({ error: 'Phone number must use international format, for example +15551234567' })
@@ -1536,7 +1759,7 @@ app.post('/api/notifications/test', auth, async (req, res, next) => {
       priority: 'Low',
       title: 'CampusMind test alert',
       message: 'Your notification settings are working.',
-      channels: { push: { status: 'Pending' }, sms: { status: 'Pending' } },
+      channels: { push: { status: 'Pending' }, sms: { status: 'Pending' }, email: { status: 'Pending' } },
     })
     const view = { ...notification.toObject(), id: String(notification._id), at: notification.createdAt }
     const currentUser = await User.findById(req.user.sub).select('_id organizationId').lean()
@@ -1571,7 +1794,7 @@ app.post('/api/insights/ask', auth, async (req, res, next) => {
       Complaint.countDocuments({ ...scope, status: 'Closed' }),
       Complaint.aggregate([{ $match: scope }, { $group: { _id: '$department', count: { $sum: 1 } } }, { $sort: { count: -1 } }]),
       Complaint.aggregate([{ $match: scope }, { $group: { _id: '$location', count: { $sum: 1 } } }, { $sort: { count: -1 } }, { $limit: 3 }]),
-      Complaint.countDocuments({ ...scope, priority: 'Critical', status: { $ne: 'Closed' } }),
+      Complaint.countDocuments({ ...scope, priority: 'Critical', status: { $nin: ['Closed', 'Rejected'] } }),
     ])
     const question = String(req.body.question || '').toLowerCase()
     let answer
