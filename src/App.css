@@ -844,3 +844,224 @@ td{color:#596277}
   .campus-gallery-card:hover { transform: none; }
   .stat-card::after { display: none; }
 }
+
+/* Modern campus palette */
+:root {
+  --campus-blue: #3568d4;
+  --campus-indigo: #5d5bd7;
+  --campus-teal: #20a89a;
+  --campus-coral: #f07c68;
+  --campus-mint: #dff8f2;
+  --campus-surface: #ffffff;
+  --campus-background: #f3f6fb;
+  --campus-border: #e5eaf3;
+  --campus-text: #1d2942;
+  --campus-muted: #77829a;
+}
+
+.app-shell {
+  background:
+    radial-gradient(circle at 92% 8%, rgba(53,104,212,.09), transparent 24rem),
+    radial-gradient(circle at 8% 88%, rgba(32,168,154,.08), transparent 26rem),
+    var(--campus-background);
+  color: var(--campus-text);
+}
+
+.sidebar {
+  background: linear-gradient(180deg, #17294f 0%, #111b35 72%, #0d1730 100%);
+  border-right: 1px solid rgba(255,255,255,.06);
+}
+
+.sidebar .brand strong { color: #fff; }
+.sidebar .brand span { color: #72ddd2; }
+.brand-mark {
+  background: linear-gradient(135deg, var(--campus-blue), var(--campus-teal));
+  box-shadow: 0 10px 24px rgba(32,168,154,.24);
+}
+
+.nav-item.active {
+  background: linear-gradient(90deg, rgba(114,221,210,.18), rgba(114,221,210,.04));
+  color: #fff;
+  box-shadow: inset 3px 0 #72ddd2;
+}
+.nav-item.active svg { color: #72ddd2; }
+.nav-item:hover { background: rgba(255,255,255,.07); color: #fff; }
+.nav-item b { background: var(--campus-coral); color: #fff; }
+.sidebar .avatar { background: linear-gradient(135deg, #75a4ff, #72ddd2); color: #13213d; }
+
+.report-button,
+.primary-button,
+.campus-hero-content>.primary-button {
+  background: linear-gradient(135deg, var(--campus-blue), var(--campus-teal));
+  box-shadow: 0 9px 22px rgba(53,104,212,.24);
+}
+.report-button:hover,
+.primary-button:hover,
+.campus-hero-content>.primary-button:hover {
+  background: linear-gradient(135deg, #2d5ec1, #168f84);
+  box-shadow: 0 13px 28px rgba(53,104,212,.30);
+}
+
+.topbar {
+  border-bottom-color: var(--campus-border);
+  background: rgba(255,255,255,.92);
+}
+.search-box:focus-within {
+  border-color: #83aaf4;
+  box-shadow: 0 0 0 3px rgba(53,104,212,.09);
+}
+.icon-button:hover,
+.campus-select:hover,
+.top-profile:hover {
+  border-color: #b8cdf5;
+  background: #f4f8ff;
+  color: var(--campus-blue);
+}
+
+.campus-hero {
+  border: 1px solid rgba(255,255,255,.12);
+  background: #14244a;
+  box-shadow: 0 18px 38px rgba(27,50,92,.20);
+}
+.campus-hero-shade {
+  background:
+    linear-gradient(90deg, rgba(14,31,67,.94) 0%, rgba(32,72,131,.72) 48%, rgba(32,168,154,.08) 100%);
+}
+.campus-hero-kicker i,
+.live-pill i {
+  background: #69e1ca;
+  box-shadow: 0 0 0 4px rgba(105,225,202,.16);
+}
+.campus-hero-kicker b { color: #69e1ca; }
+.campus-hero-tags span {
+  border-color: rgba(255,255,255,.22);
+  background: rgba(255,255,255,.11);
+}
+
+.campus-gallery-card {
+  border: 1px solid rgba(255,255,255,.28);
+  border-radius: 14px;
+  box-shadow: 0 8px 20px rgba(27,50,92,.12);
+}
+.campus-gallery-card:hover {
+  box-shadow: 0 16px 30px rgba(27,50,92,.20);
+}
+.campus-gallery-content>span:first-child {
+  background: rgba(53,104,212,.86);
+}
+
+.stat-card {
+  border-color: var(--campus-border);
+  background: linear-gradient(145deg, #fff 60%, #f9fbff);
+}
+.stat-card:hover {
+  border-color: #c7d7f5;
+  box-shadow: 0 10px 24px rgba(53,104,212,.09);
+}
+.stat-icon.purple { background: #edf3ff; color: var(--campus-blue); }
+.stat-icon.amber { background: #fff1e9; color: #df755e; }
+.stat-icon.green { background: var(--campus-mint); color: #168f84; }
+.stat-icon.red { background: #fff0f2; color: #d95f72; }
+.stat-main span { color: #168f84; background: var(--campus-mint); }
+.stat-main span.negative { color: #cf5367; background: #fff0f2; }
+
+.card,
+.department-chip,
+.location-card,
+.settings-card,
+.ai-chat,
+.ai-facts,
+.analytics-card,
+.status-manager,
+.notification-panel {
+  border-color: var(--campus-border);
+  box-shadow: 0 8px 24px rgba(32,55,91,.055);
+}
+.card:hover {
+  border-color: #cddaf1;
+  box-shadow: 0 10px 26px rgba(32,55,91,.08);
+}
+.chart-card {
+  background:
+    radial-gradient(circle at 100% 0, rgba(53,104,212,.07), transparent 15rem),
+    #fff;
+}
+.category-card {
+  background:
+    radial-gradient(circle at 100% 100%, rgba(32,168,154,.08), transparent 15rem),
+    #fff;
+}
+.purple-dot { background: var(--campus-blue); }
+.teal-dot { background: var(--campus-teal); }
+
+.link-button,
+.workspace-back,
+.auth-switch,
+.queue-filters button.active,
+.assistant-prompts button:hover {
+  color: var(--campus-blue);
+}
+.queue-filters button.active,
+.assistant-prompts button:hover {
+  border-color: #bfd0f3;
+  background: #edf3ff;
+}
+.status.assigned { background: #edf3ff; color: #315fae; }
+.status.in-progress { background: #fff1e9; color: #b85c49; }
+.status.awaiting-verification,
+.status.needs-department-review { background: #e8f7f4; color: #168f84; }
+.status.resolved,
+.status.closed { background: #dff8f2; color: #137d74; }
+.status.reopened { background: #fff0f2; color: #cf5367; }
+
+.modal input:focus,
+.modal textarea:focus,
+.modal select:focus,
+.auth-modal input:focus,
+.auth-modal select:focus,
+.status-manager input:focus,
+.status-manager select:focus {
+  border-color: #86aaf0;
+  box-shadow: 0 0 0 3px rgba(53,104,212,.09);
+}
+.modal,
+.auth-modal {
+  border: 1px solid rgba(255,255,255,.72);
+  box-shadow: 0 24px 70px rgba(18,35,66,.28);
+}
+
+.notification-preferences button,
+.notification-acknowledge,
+.evidence-gallery a {
+  border-color: #c9d8f4;
+  background: #edf3ff;
+  color: #315fae;
+}
+.notification-panel {
+  border-color: var(--campus-border);
+  box-shadow: 0 16px 42px rgba(18,35,66,.16);
+}
+.notification-count { background: var(--campus-coral); }
+
+.mobile-bottom-nav {
+  border-top-color: var(--campus-border);
+  background: rgba(255,255,255,.96);
+  box-shadow: 0 -8px 24px rgba(32,55,91,.10);
+}
+.mobile-bottom-nav button.active {
+  background: #edf3ff;
+  color: var(--campus-blue);
+}
+.mobile-bottom-nav button:nth-child(3) {
+  background: linear-gradient(135deg, var(--campus-blue), var(--campus-teal));
+  color: #fff;
+  box-shadow: 0 8px 18px rgba(53,104,212,.30);
+}
+
+@media(max-width:760px){
+  .sidebar { background: linear-gradient(180deg,#17294f,#0d1730); }
+  .campus-hero-shade {
+    background: linear-gradient(0deg, rgba(14,31,67,.94), rgba(32,72,131,.48) 78%, rgba(32,168,154,.08));
+  }
+  .modal-backdrop { background: rgba(13,23,48,.55); }
+}
