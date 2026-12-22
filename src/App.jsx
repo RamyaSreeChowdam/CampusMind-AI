@@ -92,13 +92,13 @@ function playNotificationSound() {
   const gain = context.createGain()
   oscillator.type = 'sine'
   oscillator.frequency.value = 880
-  gain.gain.setValueAtTime(0.12, context.currentTime)
-  gain.gain.exponentialRampToValueAtTime(0.001, context.currentTime + 0.35)
+  gain.gain.setValueAtTime(0.3, context.currentTime)
+  gain.gain.exponentialRampToValueAtTime(0.001, context.currentTime + 0.55)
   oscillator.connect(gain)
   gain.connect(context.destination)
   context.resume().catch(() => {})
   oscillator.start()
-  oscillator.stop(context.currentTime + 0.35)
+  oscillator.stop(context.currentTime + 0.55)
   oscillator.addEventListener('ended', () => context.close(), { once: true })
 }
 
@@ -716,24 +716,23 @@ function WorkspacePage({ activeNav, complaints, stats, user, onReport, onRefresh
     setStatusError('')
     setStatusNotice('')
     try {
-      await api(`/api/complaints/${item.id}/status`, {
-        method: 'PATCH',
-        body: (() => {
-          const form = new FormData()
-          form.append('status', status)
-          form.append('note', statusNote)
-          statusEvidence.forEach(file => form.append('evidence', file))
-          return form
-        })(),
-      })
+      await publishComplaintStatus(item, status, statusNote, statusEvidence)
       setStatusNote('')
       setStatus('')
       setStatusEvidence([])
       setStatusNotice('Update published. The student has been notified.')
-      await onRefresh()
     } catch (error) {
       setStatusError(error.message)
     }
+  }
+
+  async function publishComplaintStatus(item, nextStatus, note, evidence = []) {
+    const form = new FormData()
+    form.append('status', nextStatus)
+    form.append('note', note)
+    evidence.forEach(file => form.append('evidence', file))
+    await api(`/api/complaints/${item.id}/status`, { method: 'PATCH', body: form })
+    await onRefresh()
   }
 
   async function assignStaff(item, staffId) {
@@ -929,6 +928,10 @@ function WorkspacePage({ activeNav, complaints, stats, user, onReport, onRefresh
                         {item.departmentResponseDueAt && <span className={new Date(item.departmentResponseDueAt) < new Date() && !item.departmentAcknowledgedAt ? 'overdue-detail' : ''}><strong>Response due</strong>{formatDateTime(item.departmentResponseDueAt)}</span>}
                       </div>
                       <div className="department-queue-update"><Clock3 size={15}/><span><strong>Latest update: {update?.status || item.status}</strong><small>{update?.note || 'Add an update note when changing this complaint.'}</small><small>{formatDateTime(update?.at || item.updatedAt)}</small></span></div>
+                      <DepartmentResolutionAction
+                        item={item}
+                        onResolve={(complaint, note, evidence) => publishComplaintStatus(complaint, 'Awaiting Student Confirmation', note, evidence)}
+                      />
                       {!item.departmentAcknowledgedAt && <button className="compact-button acknowledge-complaint" onClick={async () => {
                         try {
                           await api(`/api/complaints/${item.id}/acknowledge`, { method: 'PATCH' })
@@ -994,6 +997,71 @@ function WorkspacePage({ activeNav, complaints, stats, user, onReport, onRefresh
       {activeNav === 'Settings' && <div className="card settings-card"><h2>Profile & preferences</h2>{user ? <><div><p><strong>Name:</strong> {user.name}</p><p><strong>Email:</strong> {user.email}</p><p><strong>Role:</strong> {user.role}</p>{user.department && <p><strong>Department:</strong> {user.department}</p>}</div><NotificationSettings user={user} soundEnabled={soundEnabled} onToggleSound={onToggleSound} onEnablePush={onEnablePush} pushStatus={pushStatus}/></> : <p>Please sign in to manage profile settings.</p>}</div>}
       {activeNav === 'Help & Support' && <div className="card settings-card"><h2>Help & Support</h2><p>Use “Report a Problem” to submit a complaint. Authentication is required to preserve ownership and authorized status updates.</p><button className="compact-button" onClick={onSignIn}>Open sign-in</button></div>}
     </div>
+  )
+}
+
+function DepartmentResolutionAction({ item, onResolve }) {
+  const [note, setNote] = useState('')
+  const [evidence, setEvidence] = useState([])
+  const [error, setError] = useState('')
+  const [submitting, setSubmitting] = useState(false)
+
+  if (item.status === 'Closed') {
+    return (
+      <div className="resolution-state resolution-confirmed" role="status">
+        <CheckCircle2 size={18} />
+        <span><strong>Resolution confirmed</strong><small>The student confirmed this complaint is resolved.</small></span>
+      </div>
+    )
+  }
+
+  if (item.status === 'Awaiting Student Confirmation') {
+    return (
+      <div className="resolution-state resolution-pending" role="status">
+        <Clock3 size={18} />
+        <span><strong>Resolution submitted</strong><small>Waiting for the student to confirm the issue is resolved.</small></span>
+      </div>
+    )
+  }
+
+  async function submitResolution(event) {
+    event.preventDefault()
+    if (!note.trim()) {
+      setError('Describe the work completed before submitting the resolution.')
+      return
+    }
+    setSubmitting(true)
+    setError('')
+    try {
+      await onResolve(item, note.trim(), evidence)
+      setNote('')
+      setEvidence([])
+    } catch (submitError) {
+      setError(submitError.message)
+    } finally {
+      setSubmitting(false)
+    }
+  }
+
+  return (
+    <form className="department-resolution" onSubmit={submitResolution}>
+      <div className="department-resolution-heading">
+        <CheckCircle2 size={18} />
+        <span><strong>Mark work as resolved</strong><small>The student will be asked to confirm the fix.</small></span>
+      </div>
+      <label>
+        Resolution update for the student
+        <textarea value={note} onChange={event => { setNote(event.target.value); setError('') }} placeholder="Describe the work completed and how the issue was addressed." rows="2" />
+      </label>
+      <label className="resolution-evidence">
+        Add completion photos (optional)
+        <input type="file" accept="image/jpeg,image/png,image/webp" multiple onChange={event => { setEvidence(Array.from(event.target.files || []).slice(0, 5)); setError('') }} />
+      </label>
+      <button className="primary-button resolution-submit" type="submit" disabled={submitting || !note.trim()}>
+        <CheckCircle2 size={16} />{submitting ? 'Submitting…' : 'Submit resolution'}
+      </button>
+      {error && <p className="form-error resolution-error" role="alert">{error}</p>}
+    </form>
   )
 }
 
