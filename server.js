@@ -672,12 +672,18 @@ app.post('/api/auth/login', async (req, res, next) => {
     if (req.body.portal !== undefined && !Object.prototype.hasOwnProperty.call(portalRoles, req.body.portal)) {
       return res.status(400).json({ error: 'Select a valid login portal' })
     }
+    if (['faculty', 'department'].includes(req.body.portal) && !DEPARTMENTS.includes(req.body.department)) {
+      return res.status(400).json({ error: 'Select a valid branch' })
+    }
     const user = await User.findOne({ email: String(req.body.email || '').toLowerCase().trim() })
     if (!user || user.isActive === false || !(await bcrypt.compare(req.body.password || '', user.passwordHash))) {
       return res.status(401).json({ error: 'Incorrect email or password' })
     }
     if (req.body.portal && user.role !== portalRoles[req.body.portal]) {
       return res.status(403).json({ error: `This account uses the ${portalLabels[user.role] || 'campus'} portal. Select it to sign in.` })
+    }
+    if (['faculty', 'department'].includes(req.body.portal) && user.department !== req.body.department) {
+      return res.status(403).json({ error: 'This account is not assigned to the selected branch. Contact your administrator.' })
     }
     const token = jwt.sign({
       sub: String(user._id),
