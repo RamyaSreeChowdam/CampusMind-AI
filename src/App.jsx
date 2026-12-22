@@ -1724,7 +1724,7 @@ function AuthModal({ onClose, onAuthenticated }) {
     try {
       const path = mode === 'login' ? '/api/auth/login' : '/api/auth/register'
       const body = mode === 'login'
-        ? { email, password, portal, ...(portal === 'faculty' || portal === 'department' ? { department: branch } : {}) }
+        ? { name, email, password, portal, ...(portal === 'faculty' || portal === 'department' ? { department: branch } : {}) }
         : { name, email, password, role: 'student' }
       const auth = await fetch(path, {
         method: 'POST',
@@ -1772,7 +1772,7 @@ function AuthModal({ onClose, onAuthenticated }) {
               {departments.map(item => <option value={item.name} key={item.name}>{item.name}</option>)}
             </select>
           </label>}
-          {mode === 'register' && <label>Full name<input value={name} onChange={event => setName(event.target.value)} required placeholder="Enter your name" /></label>}
+          <label>Full name<input value={name} maxLength="100" onChange={event => setName(event.target.value)} required placeholder={mode === 'login' ? 'Enter your registered full name' : 'Enter your name'} /></label>
           <label>Email address<input type="email" value={email} onChange={event => setEmail(event.target.value)} required placeholder="name@college.edu" /></label>
           <label>Password<input type="password" value={password} onChange={event => setPassword(event.target.value)} required minLength="6" placeholder="Minimum 6 characters" /></label>
           {error && <p className="form-error">{error}</p>}
