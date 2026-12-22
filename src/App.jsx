@@ -116,8 +116,10 @@ function App() {
   const [selectedComplaintId, setSelectedComplaintId] = useState(() => new URLSearchParams(window.location.search).get('complaint') || '')
   const [pushStatus, setPushStatus] = useState('')
   const [installPrompt, setInstallPrompt] = useState(null)
+  const searchInputRef = useRef(null)
   const playedNotificationIds = useRef(new Set())
   const pushMessageCleanup = useRef(null)
+  const [liveTime, setLiveTime] = useState(() => new Date())
   const [soundEnabled, setSoundEnabled] = useState(() => localStorage.getItem('campusmind_sound_enabled') !== 'false')
   const [stats, setStats] = useState({ total: 0, inProgress: 0, resolved: 0, attention: 0, trend: [] })
   const [user, setUser] = useState(() => {
@@ -226,6 +228,21 @@ function App() {
   useEffect(() => {
     localStorage.setItem('campusmind_sound_enabled', String(soundEnabled))
   }, [soundEnabled])
+
+  useEffect(() => {
+    const timer = setInterval(() => setLiveTime(new Date()), 30000)
+    const focusSearch = event => {
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k') {
+        event.preventDefault()
+        searchInputRef.current?.focus()
+      }
+    }
+    window.addEventListener('keydown', focusSearch)
+    return () => {
+      clearInterval(timer)
+      window.removeEventListener('keydown', focusSearch)
+    }
+  }, [])
 
   function handleAuthenticated(auth) {
     localStorage.setItem('campusmind_token', auth.token)
@@ -395,7 +412,7 @@ function App() {
       <main className="main">
         <header className="topbar">
           <button className="menu-button" aria-label="Open navigation" onClick={() => setMobileNav(!mobileNav)}><Menu size={21} /></button>
-          <div className="search-box"><Search size={18} /><input aria-label="Search" value={searchTerm} onChange={event => setSearchTerm(event.target.value)} placeholder="Search complaints or locations..." /><kbd>⌘ K</kbd></div>
+          <div className="search-box"><Search size={18} /><input ref={searchInputRef} aria-label="Search" value={searchTerm} onChange={event => setSearchTerm(event.target.value)} placeholder="Search complaints or locations..." /><kbd>⌘ K</kbd></div>
           <div className="top-actions">
             <button className="icon-button" aria-label={`Notifications, ${notifications.filter(item => !item.read).length} unread`} onClick={() => setShowNotifications(!showNotifications)}><Bell size={19} />{notifications.some(item => !item.read) && <i />}{notifications.filter(item => !item.read).length > 0 && <span className="notification-count">{notifications.filter(item => !item.read).length}</span>}</button>
             {installPrompt && <button className="install-button" onClick={installApplication}><Download size={15}/><span>Install</span></button>}
@@ -431,7 +448,7 @@ function App() {
             <div className="campus-hero-shade" />
             <div className="campus-hero-content">
               <div className="campus-hero-copy">
-                <p className="campus-hero-kicker"><i /> CAMPUSMIND AI <span>·</span> CAMPUS OPERATIONS</p>
+                <p className="campus-hero-kicker"><i /> CAMPUSMIND AI <span>·</span> LIVE <b>{liveTime.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</b></p>
                 <h1>{user ? `Welcome, ${user.name.split(' ')[0]}` : 'A better campus starts with being heard'}</h1>
                 <p>{user?.role === 'department' ? 'Report. Understand. Coordinate. Resolve.' : 'Report, track, and follow campus issues—all in one place.'}</p>
                 <div className="campus-hero-tags"><span>REPORT</span><span>COORDINATE</span><span>RESOLVE</span></div>
@@ -439,6 +456,22 @@ function App() {
               <button className="primary-button" onClick={() => tokenReady ? setShowReport(true) : setShowAuth(true)}><Plus size={18} /> Report a Problem</button>
             </div>
             <div className="campus-hero-foot"><GraduationCap size={17} /><span>5 departments</span><i /><span>5 campus locations</span></div>
+          </section>
+
+          <section className="campus-gallery" aria-label="Campus locations">
+            {campusHighlights.map((item, index) => (
+              <button
+                type="button"
+                className="campus-gallery-card"
+                key={item.title}
+                style={{ '--gallery-index': index }}
+                onClick={() => { setSearchTerm(item.title); navigateTo('Overview') }}
+              >
+                <img src={item.image} alt={item.title}/>
+                <span className="campus-gallery-shade"/>
+                <span className="campus-gallery-content"><span>{String(index + 1).padStart(2, '0')}</span><span><strong>{item.title}</strong><p>{item.detail}</p></span></span>
+              </button>
+            ))}
           </section>
 
           <section className="stats-grid">
