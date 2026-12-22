@@ -365,6 +365,10 @@ function App() {
               <Icon size={19} /><span>{label}</span>
             </button>
           ))}
+          <button className={`nav-item ${showNotifications ? 'active' : ''}`} onClick={() => setShowNotifications(true)}>
+            <Bell size={19} /><span>Notifications</span>
+            {notifications.some(item => !item.read) && <b>{notifications.filter(item => !item.read).length}</b>}
+          </button>
           <p className="nav-label">Management</p>
           <button className="nav-item" onClick={() => navigateTo('Departments')}><Users size={19} /><span>Departments</span></button>
           <button className="nav-item" onClick={() => navigateTo('Analytics')}><BarChart3 size={19} /><span>Analytics</span></button>
@@ -396,6 +400,12 @@ function App() {
             <button className="icon-button" aria-label={`Notifications, ${notifications.filter(item => !item.read).length} unread`} onClick={() => setShowNotifications(!showNotifications)}><Bell size={19} />{notifications.some(item => !item.read) && <i />}{notifications.filter(item => !item.read).length > 0 && <span className="notification-count">{notifications.filter(item => !item.read).length}</span>}</button>
             {installPrompt && <button className="install-button" onClick={installApplication}><Download size={15}/><span>Install</span></button>}
             <button className="campus-select"><span className="campus-crest">C</span><span>College Campus</span><ChevronDown size={15} /></button>
+            <button className="top-profile" onClick={() => user ? navigateTo('Settings') : setShowAuth(true)} aria-label={user ? `Open ${user.name}'s profile settings` : 'Sign in'}>
+              <span className="avatar">{user ? user.name.split(' ').map(part => part[0]).join('').slice(0, 2).toUpperCase() : <Users size={15}/>}</span>
+              <span className="top-profile-copy"><strong>{user?.name || 'Sign in'}</strong><small>{user?.role || 'Student / Staff'}</small></span>
+              <ChevronDown size={15}/>
+            </button>
+            {user && <button className="icon-button logout-button" aria-label="Sign out" title="Sign out" onClick={logout}><LogOut size={17}/></button>}
           </div>
         </header>
         {showNotifications && <NotificationPanel
@@ -429,28 +439,6 @@ function App() {
               <button className="primary-button" onClick={() => tokenReady ? setShowReport(true) : setShowAuth(true)}><Plus size={18} /> Report a Problem</button>
             </div>
             <div className="campus-hero-foot"><GraduationCap size={17} /><span>5 departments</span><i /><span>5 campus locations</span></div>
-          </section>
-
-          <section className="campus-gallery" aria-label="Explore campus locations">
-            {campusHighlights.map((item, index) => (
-              <article className="campus-gallery-card" key={item.title} style={{ '--gallery-index': index }}>
-                <img src={item.image} alt={item.title} />
-                <div className="campus-gallery-shade" />
-                <div className="campus-gallery-content">
-                  <span>{String(index + 1).padStart(2, '0')}</span>
-                  <div><strong>{item.title}</strong><p>{item.detail}</p></div>
-                </div>
-              </article>
-            ))}
-          </section>
-
-          <section className="department-strip" aria-label="College departments">
-            {departments.map(({ name, color, icon: Icon }) => (
-              <div className={`department-chip ${name === 'CSE' ? 'department-chip-primary' : ''}`} key={name}>
-                <span className="department-logo" style={{ '--department-color': color }}><Icon size={17} strokeWidth={1.9} /></span>
-                <strong>{name}</strong>
-              </div>
-            ))}
           </section>
 
           <section className="stats-grid">
@@ -831,7 +819,11 @@ function WorkspacePage({ activeNav, complaints, stats, user, onReport, onRefresh
       )}
 
       {activeNav === 'Campus Map' && (
-        <div className="location-grid">{campusHighlights.map(item => <article className="location-card" key={item.title}><img src={item.image} alt={item.title}/><div><strong>{item.title}</strong><p>{item.detail}</p><span>{complaints.filter(complaint => complaint.location.includes(item.title)).length} reported issues</span></div></article>)}</div>
+        <div className="location-grid">{campusHighlights.map(item => {
+          const locationComplaints = complaints.filter(complaint => complaint.location.includes(item.title))
+          const openIssues = locationComplaints.filter(complaint => !['Closed', 'Awaiting Student Confirmation'].includes(complaint.status)).length
+          return <article className="location-card" key={item.title}><img src={item.image} alt={item.title}/><div><strong>{item.title}</strong><p>{item.detail}</p><section className="location-stats"><span><strong>{locationComplaints.length}</strong> reported</span><span><strong>{openIssues}</strong> open</span><span className={openIssues ? 'location-status-open' : 'location-status-clear'}>{openIssues ? 'Needs attention' : 'All clear'}</span></section></div></article>
+        })}</div>
       )}
 
       {activeNav === 'AI Insights' && (
