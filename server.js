@@ -57,6 +57,8 @@ const userSchema = new Schema({
   name: { type: String, required: true, trim: true },
   email: { type: String, required: true, unique: true, lowercase: true, trim: true },
   passwordHash: { type: String, required: true },
+  resetTokenHash: String,
+  resetTokenExpiresAt: Date,
   role: { type: String, required: true, enum: ['student', 'faculty', 'department', 'admin'] },
   department: String,
   phone: String,
@@ -378,6 +380,25 @@ async function sendEmailNotification(user, notification) {
   return { attempted: true, id: result.id }
 }
 
+async function sendPasswordResetEmail(user, resetUrl) {
+  const response = await fetch('https://api.resend.com/emails', {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${process.env.RESEND_API_KEY}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({
+      from: process.env.EMAIL_FROM,
+      to: [user.email],
+      subject: 'Reset your CampusMind password',
+      text: `Hello ${user.name},\n\nUse this one-time link to reset your CampusMind password. It expires in 30 minutes:\n${resetUrl}\n\nIf you did not request this, you can ignore this email.`,
+      html: `<main><p>Hello ${escapeHtml(user.name)},</p><p>Use this one-time link to reset your CampusMind password. It expires in 30 minutes.</p><p><a href="${escapeHtml(resetUrl)}">Reset password</a></p><p>If you did not request this, you can ignore this email.</p></main>`,
+    }),
+  })
+  const result = await response.json().catch(() => ({}))
+  if (!response.ok) throw new Error(result.message || `Resend email failed with status ${response.status}`)
+}
+
 async function deliverPendingNotifications() {
   if (mongoose.connection.readyState !== 1) return
   const now = new Date()
@@ -678,6 +699,110 @@ app.post('/api/auth/register', async (req, res, next) => {
     res.status(201).json({ token, user: userView(user) })
   } catch (error) {
     if (error.code === 11000) return res.status(409).json({ error: 'An account already exists for this email' })
+    next(error)
+  }
+})
+
+const passwordResetRequests = new Map()
+const passwordResetWindowMs = 15 * 60 * 1000
+const passwordResetLimit = 5
+
+function isPasswordResetRateLimited(ip) {
+  const now = Date.now()
+  for (const [key, request] of passwordResetRequests) {
+    if (request.expiresAt <= now) passwordResetRequests.delete(key)
+  }
+  const current = passwordResetRequests.get(ip)
+  if (current && current.count >= passwordResetLimit) return true
+  passwordResetRequests.set(ip, {
+    count: (current?.count || 0) + 1,
+    expiresAt: current?.expiresAt || now + passwordResetWindowMs,
+  })
+  return false
+}
+
+app.post('/api/auth/forgot-password', async (req, res, next) => {
+  try {
+    const email = typeof req.body.email === 'string' ? req.body.email.trim().toLowerCase() : ''
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || email.length > 254) {
+      return res.status(400).json({ error: 'Enter a valid email address' })
+    }
+    if (isPasswordResetRateLimited(req.ip || 'unknown')) {
+      return res.status(429).json({ error: 'Too many recovery requests. Please wait 15 minutes and try again.' })
+    }
+    const appUrl = process.env.PUBLIC_APP_URL || process.env.RENDER_EXTERNAL_URL
+    if (!process.env.RESEND_API_KEY || !process.env.EMAIL_FROM || !appUrl) {
+      return res.status(503).json({ error: 'Password recovery is not configured. Please contact your campus administrator.' })
+    }
+    let publicAppUrl
+    try {
+      publicAppUrl = new URL(appUrl)
+    } catch {
+      return res.status(503).json({ error: 'Password recovery is not configured. Please contact your campus administrator.' })
+    }
+    if (process.env.NODE_ENV === 'production' && publicAppUrl.protocol !== 'https:') {
+      return res.status(503).json({ error: 'Password recovery is not configured. Please contact your campus administrator.' })
+    }
+    const user = await User.findOne({ email, isActive: { $ne: false } }).select('_id name email')
+    if (user) {
+      const token = crypto.randomBytes(32).toString('hex')
+      const tokenHash = crypto.createHash('sha256').update(token).digest('hex')
+      user.resetTokenHash = tokenHash
+      user.resetTokenExpiresAt = new Date(Date.now() + 30 * 60 * 1000)
+      await user.save()
+      publicAppUrl.search = ''
+      publicAppUrl.hash = ''
+      publicAppUrl.searchParams.set('reset', token)
+      try {
+        await sendPasswordResetEmail(user, publicAppUrl.toString())
+      } catch (error) {
+        await User.updateOne(
+          { _id: user._id, resetTokenHash: tokenHash },
+          { $unset: { resetTokenHash: 1, resetTokenExpiresAt: 1 } },
+        )
+        console.error(`Password recovery email could not be sent: ${error.message}`)
+        return res.status(503).json({ error: 'Password reset email could not be sent. Please contact your campus administrator.' })
+      }
+    }
+    res.json({ message: 'If an active account uses this email, password reset instructions will be sent.' })
+  } catch (error) {
+    next(error)
+  }
+})
+
+app.post('/api/auth/reset-password', async (req, res, next) => {
+  try {
+    const token = typeof req.body.token === 'string' ? req.body.token : ''
+    const password = typeof req.body.password === 'string' ? req.body.password : ''
+    const confirmPassword = typeof req.body.confirmPassword === 'string' ? req.body.confirmPassword : ''
+    if (!/^[a-f0-9]{64}$/.test(token)) {
+      return res.status(400).json({ error: 'This password reset link is invalid or has expired. Request a new link.' })
+    }
+    if (password !== confirmPassword) {
+      return res.status(400).json({ error: 'Passwords do not match' })
+    }
+    if (password.length < 8 || password.length > 72 || Buffer.byteLength(password, 'utf8') > 72
+      || !/[a-z]/.test(password)
+      || !/[A-Z]/.test(password)
+      || !/\d/.test(password)
+      || !/[^A-Za-z0-9]/.test(password)) {
+      return res.status(400).json({ error: 'Password must be 8–72 characters with an uppercase letter, lowercase letter, number, and symbol' })
+    }
+    const passwordHash = await bcrypt.hash(password, 10)
+    const tokenHash = crypto.createHash('sha256').update(token).digest('hex')
+    const user = await User.findOneAndUpdate({
+      resetTokenHash: tokenHash,
+      resetTokenExpiresAt: { $gt: new Date() },
+      isActive: { $ne: false },
+    }, {
+      $set: { passwordHash },
+      $unset: { resetTokenHash: 1, resetTokenExpiresAt: 1 },
+    })
+    if (!user) {
+      return res.status(400).json({ error: 'This password reset link is invalid or has expired. Request a new link.' })
+    }
+    res.json({ message: 'Password reset successfully. You can now sign in.' })
+  } catch (error) {
     next(error)
   }
 })

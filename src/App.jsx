@@ -31,11 +31,11 @@ const categories = [
 ]
 
 const campusHighlights = [
-  { title: 'Block 1', detail: 'Academic building', image: '/campus/block-1.jpg' },
-  { title: 'Block 2', detail: 'Classrooms & labs', image: '/campus/block-2.jpg' },
-  { title: 'Block 3', detail: 'Departments & labs', image: '/campus/block-3.jpg' },
-  { title: 'Block 4', detail: 'Lecture facilities', image: '/campus/block-4.jpg' },
-  { title: 'Canteen', detail: 'Student dining', image: '/campus/canteen.jpg' },
+  { title: 'Block 1', detail: 'Academic building', image: '/campus/block-1.jpg', keywords: 'block building academic campus location' },
+  { title: 'Block 2', detail: 'Classrooms & labs', image: '/campus/block-2.jpg', keywords: 'block building classroom classrooms lab labs campus location' },
+  { title: 'Block 3', detail: 'Departments & labs', image: '/campus/block-3.jpg', keywords: 'block building department departments lab labs campus location' },
+  { title: 'Block 4', detail: 'Lecture facilities', image: '/campus/block-4.jpg', keywords: 'block building lecture facilities campus location' },
+  { title: 'Canteen', detail: 'Student dining', image: '/campus/canteen.jpg', keywords: 'canteen dining food facility campus location' },
 ]
 
 const navItems = [
@@ -98,9 +98,17 @@ function playNotificationSound() {
 function App() {
   const [activeNav, setActiveNav] = useState('Overview')
   const [showReport, setShowReport] = useState(false)
-  const [showAuth, setShowAuth] = useState(false)
+  const [showAuth, setShowAuth] = useState(() => new URLSearchParams(window.location.search).has('reset'))
   const [mobileNav, setMobileNav] = useState(false)
   const [searchTerm, setSearchTerm] = useState('')
+  const [campusMenuOpen, setCampusMenuOpen] = useState(false)
+  const [selectedCampus, setSelectedCampus] = useState('College Campus')
+  const [selectedCampusItem, setSelectedCampusItem] = useState(null)
+  const [reportLocation, setReportLocation] = useState(() => {
+    const requestedLocation = new URLSearchParams(window.location.search).get('location')
+    return locations.includes(requestedLocation) ? requestedLocation : locations[0]
+  })
+  const [reportAfterAuth, setReportAfterAuth] = useState(false)
   const [showNotifications, setShowNotifications] = useState(false)
   const [serverMessage, setServerMessage] = useState('')
   const [complaints, setComplaints] = useState([])
@@ -115,6 +123,7 @@ function App() {
   const [liveTime, setLiveTime] = useState(() => new Date())
   const [soundEnabled, setSoundEnabled] = useState(() => localStorage.getItem('campusmind_sound_enabled') !== 'false')
   const [stats, setStats] = useState({ total: 0, inProgress: 0, resolved: 0, attention: 0, trend: [] })
+  const [liveDataState, setLiveDataState] = useState(() => localStorage.getItem('campusmind_token') ? 'loading' : 'guest')
   const [user, setUser] = useState(() => {
     const saved = localStorage.getItem('campusmind_user')
     return saved ? JSON.parse(saved) : null
@@ -122,7 +131,11 @@ function App() {
   const [tokenReady, setTokenReady] = useState(Boolean(localStorage.getItem('campusmind_token')))
 
   async function loadLiveData() {
-    if (!localStorage.getItem('campusmind_token')) return
+    if (!localStorage.getItem('campusmind_token')) {
+      setLiveDataState('guest')
+      return
+    }
+    setLiveDataState('loading')
     try {
       const [complaintData, statsData, notificationData] = await Promise.all([
         api('/api/complaints'),
@@ -132,6 +145,7 @@ function App() {
       setComplaints(complaintData.complaints)
       setStats(statsData)
       setNotifications(notificationData.notifications)
+      setLiveDataState('loaded')
     } catch (error) {
       if (error.status === 401) {
         localStorage.removeItem('campusmind_token')
@@ -139,8 +153,10 @@ function App() {
         setUser(null)
         setTokenReady(false)
         setShowAuth(true)
+        setLiveDataState('guest')
       } else {
         setServerMessage(error.message)
+        setLiveDataState('error')
       }
     }
   }
@@ -235,6 +251,10 @@ function App() {
       if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k') {
         event.preventDefault()
         searchInputRef.current?.focus()
+      } else if (event.key === 'Escape') {
+        setCampusMenuOpen(false)
+        setMobileNav(false)
+        setSelectedCampusItem(null)
       }
     }
     window.addEventListener('keydown', focusSearch)
@@ -251,6 +271,10 @@ function App() {
     setActiveNav(auth.user.role === 'department' ? 'Departments' : 'Overview')
     setTokenReady(true)
     setShowAuth(false)
+    if (reportAfterAuth) {
+      setShowReport(true)
+      setReportAfterAuth(false)
+    }
   }
 
   async function installApplication() {
@@ -270,11 +294,51 @@ function App() {
     setNotifications([])
     setSelectedComplaintId('')
     setToastNotification(null)
+    setLiveDataState('guest')
   }
 
   function navigateTo(page) {
     setActiveNav(page)
     setMobileNav(false)
+  }
+
+  const normalizedSearch = searchTerm.trim().toLocaleLowerCase()
+  const searchResults = useMemo(() => {
+    if (!normalizedSearch) return []
+    const results = [
+      ...campusHighlights
+        .filter(item => `${item.title} ${item.detail} ${item.keywords}`.toLocaleLowerCase().includes(normalizedSearch))
+        .map(item => ({ type: 'location', label: item.title, detail: item.detail, item })),
+      ...departments
+        .filter(item => `${item.name} department`.toLocaleLowerCase().includes(normalizedSearch))
+        .map(item => ({ type: 'department', label: item.name, detail: 'Campus department' })),
+      ...(user ? complaints
+        .filter(item => `${item.id} ${item.title} ${item.location} ${item.area || ''} ${item.department} ${item.status} ${item.category} ${item.description}`.toLocaleLowerCase().includes(normalizedSearch))
+        .map(item => ({ type: 'complaint', label: item.title, detail: `${item.id} · ${item.location}`, complaint: item })) : []),
+    ]
+    return results.slice(0, 8)
+  }, [normalizedSearch, user, complaints])
+
+  function chooseSearchResult(result) {
+    setSearchTerm('')
+    if (result.type === 'complaint') {
+      setSelectedComplaintId(result.complaint.id)
+      navigateTo(user?.role === 'department' ? 'Departments' : ['student', 'faculty'].includes(user?.role) ? 'My Complaints' : 'Overview')
+      return
+    }
+    setSelectedCampusItem(result.type === 'location'
+      ? { ...result.item, type: 'location' }
+      : { title: result.label, detail: result.detail, type: 'department' })
+  }
+
+  function openLocationReport(location) {
+    setReportLocation(location)
+    setSelectedCampusItem(null)
+    if (tokenReady) setShowReport(true)
+    else {
+      setReportAfterAuth(true)
+      setShowAuth(true)
+    }
   }
 
   async function openNotification(notification) {
@@ -375,11 +439,12 @@ function App() {
   return (
     <div className="app-shell">
       {mobileNav && <button className="sidebar-backdrop" aria-label="Close navigation" onClick={() => setMobileNav(false)} />}
-      <aside className={`sidebar ${mobileNav ? 'mobile-open' : ''}`}>
+      <aside id="primary-sidebar" className={`sidebar ${mobileNav ? 'mobile-open' : ''}`}>
         <div className="brand">
           <div className="brand-mark"><GraduationCap size={21} /></div>
           <div><strong>CampusMind</strong><span>AI</span></div>
         </div>
+        <button type="button" className="sidebar-close" aria-label="Close navigation" onClick={() => setMobileNav(false)}><X size={19}/></button>
         <button className="report-button" onClick={() => tokenReady ? setShowReport(true) : setShowAuth(true)}>
           <Plus size={18} /> Report a Problem
         </button>
@@ -420,12 +485,43 @@ function App() {
 
       <main className="main">
         <header className="topbar">
-          <button className="menu-button" aria-label="Open navigation" onClick={() => setMobileNav(!mobileNav)}><Menu size={21} /></button>
-          <div className="search-box"><Search size={18} /><input ref={searchInputRef} aria-label="Search" value={searchTerm} onChange={event => setSearchTerm(event.target.value)} placeholder="Search complaints or locations..." /><kbd>⌘ K</kbd></div>
+          <button className="menu-button" aria-label={mobileNav ? 'Close navigation' : 'Open navigation'} aria-expanded={mobileNav} aria-controls="primary-sidebar" onClick={() => setMobileNav(!mobileNav)}><Menu size={21} /></button>
+          <div className="search-control">
+            <div className="search-box"><Search size={18} /><input ref={searchInputRef} type="search" role="combobox" aria-label="Search campus locations, departments, or complaints" aria-expanded={Boolean(normalizedSearch)} aria-controls="campus-search-results" value={searchTerm} onChange={event => setSearchTerm(event.target.value)} onKeyDown={event => {
+              if (event.key === 'Escape') {
+                setSearchTerm('')
+                event.currentTarget.blur()
+              } else if (event.key === 'Enter' && searchResults.length) {
+                event.preventDefault()
+                chooseSearchResult(searchResults[0])
+              }
+            }} placeholder="Search campus locations, departments..." /><kbd>Ctrl K</kbd></div>
+            {normalizedSearch && <div className="campus-search-results" id="campus-search-results" role="listbox" aria-label="Search results">
+              {searchResults.length ? searchResults.map((result, index) => (
+                <button type="button" role="option" aria-selected="false" className="campus-search-result" key={`${result.type}-${result.label}-${index}`} onClick={() => chooseSearchResult(result)}>
+                  <span>{result.label}</span><small>{result.type === 'complaint' ? result.detail : `${result.type === 'location' ? 'Location' : 'Department'} · ${result.detail}`}</small>
+                </button>
+              )) : <p className="campus-search-empty" role="status">No results found</p>}
+            </div>}
+          </div>
           <div className="top-actions">
             <button className="icon-button" aria-label={`Notifications, ${notifications.filter(item => !item.read).length} unread`} onClick={() => setShowNotifications(!showNotifications)}><Bell size={19} />{notifications.some(item => !item.read) && <i />}{notifications.filter(item => !item.read).length > 0 && <span className="notification-count">{notifications.filter(item => !item.read).length}</span>}</button>
             {installPrompt && <button className="install-button" onClick={installApplication}><Download size={15}/><span>Install</span></button>}
-            <button className="campus-select"><span className="campus-crest">C</span><span>College Campus</span><ChevronDown size={15} /></button>
+            <div className="campus-menu-wrap">
+              <button type="button" className="campus-select" aria-haspopup="menu" aria-expanded={campusMenuOpen} onClick={() => setCampusMenuOpen(open => !open)}><span className="campus-crest">C</span><span>{selectedCampus}</span><ChevronDown size={15} /></button>
+              {campusMenuOpen && <div className="campus-dropdown" role="menu" aria-label="Campus selector">
+                <p>Available campus</p>
+                <button type="button" role="menuitemradio" aria-checked={selectedCampus === 'College Campus'} onClick={() => { setSelectedCampus('College Campus'); setCampusMenuOpen(false) }}>
+                  <span><strong>College Campus</strong><small>Current campus · 5 locations</small></span>
+                  {selectedCampus === 'College Campus' && <CheckCircle2 size={16}/>}
+                </button>
+                <p>Campus locations</p>
+                {campusHighlights.map(item => <button type="button" role="menuitem" key={item.title} onClick={() => {
+                  setCampusMenuOpen(false)
+                  setSelectedCampusItem({ ...item, type: 'location' })
+                }}><span><strong>{item.title}</strong><small>{item.detail}</small></span></button>)}
+              </div>}
+            </div>
             <button className="top-profile" onClick={() => user ? navigateTo('Settings') : setShowAuth(true)} aria-label={user ? `Open ${user.name}'s profile settings` : 'Sign in'}>
               <span className="avatar">{user ? user.name.split(' ').map(part => part[0]).join('').slice(0, 2).toUpperCase() : <Users size={15}/>}</span>
               <span className="top-profile-copy"><strong>{user?.name || 'Sign in'}</strong><small>{user?.role || 'Student / Staff'}</small></span>
@@ -473,8 +569,9 @@ function App() {
                 type="button"
                 className="campus-gallery-card"
                 key={item.title}
+                aria-label={`View ${item.title}: ${item.detail}`}
                 style={{ '--gallery-index': index }}
-                onClick={() => { setSearchTerm(item.title); navigateTo('Overview') }}
+                onClick={() => setSelectedCampusItem({ ...item, type: 'location' })}
               >
                 <img src={item.image} alt={item.title}/>
                 <span className="campus-gallery-shade"/>
@@ -482,13 +579,21 @@ function App() {
               </button>
             ))}
           </section>
+          {liveDataState === 'guest' && <div className="guest-data-notice" role="status">
+            <div><strong>Complaint statistics require sign in</strong><p>Sign in to view live complaint counts, department totals, and recent reports. Campus locations are available to everyone.</p></div>
+            <button type="button" className="compact-button" onClick={() => setShowAuth(true)}>Sign in</button>
+          </div>}
+          {liveDataState === 'error' && <div className="guest-data-notice" role="alert">
+            <div><strong>Complaint statistics are unavailable</strong><p>We could not load authorized campus data. Check your connection and try again.</p></div>
+            <button type="button" className="compact-button" onClick={() => loadLiveData()}>Retry</button>
+          </div>}
           <section className="stats-grid">
-            <StatCard title="Total complaints" value={stats.total} change="" icon={ClipboardList} tone="purple" />
-            <StatCard title="In progress" value={stats.inProgress} change="" icon={Clock3} tone="amber" />
-            <StatCard title="Resolved" value={stats.resolved} change="" icon={CheckCircle2} tone="green" />
-            <StatCard title="Needs attention" value={stats.attention} change="" icon={AlertTriangle} tone="red" />
-            <StatCard title="Rejected" value={stats.rejected || 0} icon={X} tone="red" />
-            {['department', 'admin'].includes(user?.role) && <StatCard title="Overdue" value={stats.overdue || 0} change="" icon={Clock3} tone="red" />}
+            <StatCard title="Total complaints" value={liveDataState === 'loaded' ? stats.total : '—'} icon={ClipboardList} tone="purple" />
+            <StatCard title="In progress" value={liveDataState === 'loaded' ? stats.inProgress : '—'} icon={Clock3} tone="amber" />
+            <StatCard title="Resolved" value={liveDataState === 'loaded' ? stats.resolved : '—'} icon={CheckCircle2} tone="green" />
+            <StatCard title="Needs attention" value={liveDataState === 'loaded' ? stats.attention : '—'} icon={AlertTriangle} tone="red" />
+            <StatCard title="Rejected" value={liveDataState === 'loaded' ? stats.rejected || 0 : '—'} icon={X} tone="red" />
+            {['department', 'admin'].includes(user?.role) && <StatCard title="Overdue" value={liveDataState === 'loaded' ? stats.overdue || 0 : '—'} icon={Clock3} tone="red" />}
           </section>
 
           <section className="dashboard-grid">
@@ -497,7 +602,7 @@ function App() {
                 <div><h2>Complaint activity</h2><p>Based on recorded campus complaints</p></div>
               </div>
               <div className="legend"><span><i className="purple-dot" />New complaints</span><span><i className="teal-dot" />Resolved</span></div>
-              <div className="chart">{stats.trend?.some(item => item.new || item.resolved) ? <ResponsiveContainer width="100%" height="100%">
+              <div className="chart">{liveDataState !== 'loaded' ? <div className="chart-empty">{liveDataState === 'guest' ? 'Sign in to view complaint activity.' : liveDataState === 'loading' ? 'Loading complaint activity…' : 'Complaint activity could not be loaded.'}</div> : stats.trend?.some(item => item.new || item.resolved) ? <ResponsiveContainer width="100%" height="100%">
                 <AreaChart data={stats.trend} margin={{ top: 8, right: 5, left: -28, bottom: 0 }}>
                   <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#edf0f5" />
                   <XAxis dataKey="name" axisLine={false} tickLine={false} tick={{ fill:'#8a91a5', fontSize:12 }} />
@@ -515,7 +620,7 @@ function App() {
                 {departments.map(({ name, color, icon: Icon }) => (
                   <div key={name}>
                     <span><i className="department-row-logo" style={{ '--department-color': color }}><Icon size={13} /></i>{name}</span>
-                    <strong>{complaints.filter(item => item.department === name).length}</strong>
+                    <strong>{liveDataState === 'loaded' ? complaints.filter(item => item.department === name).length : '—'}</strong>
                   </div>
                 ))}
               </div>
@@ -530,8 +635,10 @@ function App() {
             {complaints.length === 0 ? (
               <div className="empty-state">
                 <div><ShieldCheck size={24} /></div>
-                <strong>No complaints recorded</strong>
-                <p>New reports will appear here in real time.</p>
+                <strong>{liveDataState === 'loaded' ? 'No complaints recorded' : liveDataState === 'guest' ? 'Sign in to view complaints' : liveDataState === 'loading' ? 'Loading complaints…' : 'Complaints could not be loaded'}</strong>
+                <p>{liveDataState === 'loaded' ? 'New reports will appear here in real time.' : liveDataState === 'guest' ? 'Complaint records are private to authorized campus accounts.' : liveDataState === 'loading' ? 'Fetching authorized campus data.' : 'Check your connection and retry to load authorized campus data.'}</p>
+                {liveDataState === 'guest' && <button type="button" className="compact-button" onClick={() => setShowAuth(true)}>Sign in</button>}
+                {liveDataState === 'error' && <button type="button" className="compact-button" onClick={() => loadLiveData()}>Retry</button>}
               </div>
             ) : (
               <>
@@ -594,12 +701,28 @@ function App() {
       </main>
 
       {showReport && <ReportModal
-        initialLocation={new URLSearchParams(window.location.search).get('location')}
+        initialLocation={reportLocation}
         initialArea={new URLSearchParams(window.location.search).get('area')}
         onClose={() => setShowReport(false)}
         onSubmitted={loadLiveData}
       />}
       {showAuth && <AuthModal onClose={() => setShowAuth(false)} onAuthenticated={handleAuthenticated} />}
+      {selectedCampusItem && <div className="location-info-backdrop" onMouseDown={event => {
+        if (event.target === event.currentTarget) setSelectedCampusItem(null)
+      }}>
+        <section className="location-info-dialog" role="dialog" aria-modal="true" aria-labelledby="location-info-title">
+          <button type="button" className="location-info-close" aria-label="Close location details" onClick={() => setSelectedCampusItem(null)}><X size={19}/></button>
+          {selectedCampusItem.type === 'location' && <img src={selectedCampusItem.image} alt="" />}
+          <div className="location-info-copy">
+            <p className="eyebrow">{selectedCampusItem.type === 'location' ? 'CAMPUS LOCATION' : 'CAMPUS DEPARTMENT'}</p>
+            <h2 id="location-info-title">{selectedCampusItem.title}</h2>
+            <p>{selectedCampusItem.type === 'location' ? selectedCampusItem.detail : 'This department is available for campus complaint assignment.'}</p>
+            {selectedCampusItem.type === 'location' && <button type="button" className="primary-button" onClick={() => openLocationReport(selectedCampusItem.title)}>
+              <Plus size={16}/>{tokenReady ? 'Report at this location' : 'Sign in to report here'}
+            </button>}
+          </div>
+        </section>
+      </div>}
       <nav className="mobile-bottom-nav" aria-label="Primary navigation">
         <button className={activeNav === 'Overview' ? 'active' : ''} onClick={() => navigateTo('Overview')}><Home size={18}/><span>Home</span></button>
         <button className={activeNav === 'My Complaints' || activeNav === 'Departments' ? 'active' : ''} onClick={() => navigateTo(user?.role === 'department' ? 'Departments' : 'My Complaints')}><ClipboardList size={18}/><span>{user?.role === 'department' ? 'Queue' : 'Reports'}</span></button>
@@ -1709,7 +1832,8 @@ function ReportModal({ onClose, onSubmitted, initialLocation, initialArea }) {
 }
 
 function AuthModal({ onClose, onAuthenticated }) {
-  const [mode, setMode] = useState('login')
+  const resetToken = useMemo(() => new URLSearchParams(window.location.search).get('reset') || '', [])
+  const [mode, setMode] = useState(resetToken ? 'reset' : 'login')
   const [portal, setPortal] = useState('student')
   const [branch, setBranch] = useState(departments[0].name)
   const [name, setName] = useState('')
@@ -1726,7 +1850,7 @@ function AuthModal({ onClose, onAuthenticated }) {
     event.preventDefault()
     setError('')
     setSuccess('')
-    if (mode === 'register') {
+    if (['register', 'reset'].includes(mode)) {
       if (password !== confirmPassword) {
         setError('Passwords do not match.')
         return
@@ -1742,19 +1866,27 @@ function AuthModal({ onClose, onAuthenticated }) {
     }
     setBusy(true)
     try {
-      const path = mode === 'login' ? '/api/auth/login' : '/api/auth/register'
+      const path = mode === 'login'
+        ? '/api/auth/login'
+        : mode === 'register'
+          ? '/api/auth/register'
+          : mode === 'forgot'
+            ? '/api/auth/forgot-password'
+            : '/api/auth/reset-password'
       const body = mode === 'login'
         ? { ...(portal !== 'student' ? { name } : {}), email, password, portal, ...(portal === 'faculty' || portal === 'department' ? { department: branch } : {}) }
-        : { name, email, password, confirmPassword, role: 'student' }
-      const auth = await fetch(path, {
+        : mode === 'register'
+          ? { name, email, password, confirmPassword, role: 'student' }
+          : mode === 'forgot'
+            ? { email }
+            : { token: resetToken, password, confirmPassword }
+      const response = await fetch(path, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(body),
-      }).then(async response => {
-        const data = await response.json()
-        if (!response.ok) throw new Error(data.error || 'Authentication failed')
-        return data
       })
+      const data = await response.json().catch(() => ({}))
+      if (!response.ok) throw new Error(data.error || 'Authentication failed. Please try again.')
       if (mode === 'register') {
         setMode('login')
         setName('')
@@ -1762,11 +1894,23 @@ function AuthModal({ onClose, onAuthenticated }) {
         setConfirmPassword('')
         setPortal('student')
         setSuccess('Account created successfully. Sign in with your registered email and password.')
+      } else if (mode === 'forgot') {
+        setSuccess(data.message || 'If an active account uses this email, password reset instructions will be sent.')
+      } else if (mode === 'reset') {
+        const url = new URL(window.location.href)
+        url.searchParams.delete('reset')
+        window.history.replaceState({}, '', url)
+        setMode('login')
+        setPassword('')
+        setConfirmPassword('')
+        setSuccess('Password reset successfully. Sign in with your new password.')
       } else {
-        onAuthenticated(auth)
+        onAuthenticated(data)
       }
     } catch (authError) {
-      setError(authError.message)
+      setError(authError instanceof TypeError
+        ? 'Could not reach the sign-in service. Check your connection and try again.'
+        : authError.message)
     } finally {
       setBusy(false)
     }
@@ -1788,9 +1932,15 @@ function AuthModal({ onClose, onAuthenticated }) {
       <main className="auth-main">
         <button type="button" className="auth-close" onClick={onClose}><X size={19}/></button>
         <form className="auth-modal" onSubmit={submit}>
-          <p className="eyebrow">{mode === 'login' ? 'CAMPUS PORTAL' : 'NEW ACCOUNT'}</p>
-          <h2>{mode === 'login' ? 'Welcome back' : 'Create your account'}</h2>
-          <p className="auth-description">{mode === 'login' ? 'Sign in to your existing workspace.' : 'Create a student account. Faculty and department accounts are provisioned by an administrator.'}</p>
+          <p className="eyebrow">{mode === 'login' ? 'CAMPUS PORTAL' : mode === 'register' ? 'NEW ACCOUNT' : mode === 'reset' ? 'PASSWORD RESET' : 'ACCOUNT RECOVERY'}</p>
+          <h2>{mode === 'login' ? 'Welcome back' : mode === 'register' ? 'Create your account' : mode === 'reset' ? 'Choose a new password' : 'Forgot your password?'}</h2>
+          <p className="auth-description">{mode === 'login'
+            ? 'Sign in to your existing workspace.'
+            : mode === 'register'
+              ? 'Create a student account. Faculty and department accounts are provisioned by an administrator.'
+              : mode === 'reset'
+                ? 'Enter a new password for your CampusMind account.'
+                : 'Enter your account email. If it is registered, we will send password reset instructions.'}</p>
           {success && <p className="auth-success" role="status">{success}</p>}
           {mode === 'login' && <div className="role-picker" role="group" aria-label="Choose your login portal">
             {[['student', 'Student'], ['faculty', 'Faculty'], ['department', 'Department / HOD'], ['admin', 'Administrator']].map(([value, label]) => (
@@ -1802,25 +1952,31 @@ function AuthModal({ onClose, onAuthenticated }) {
               {departments.map(item => <option value={item.name} key={item.name}>{item.name}</option>)}
             </select>
           </label>}
-          {(mode === 'register' || portal !== 'student') && <label>Full name<input autoComplete="name" value={name} maxLength="100" onChange={event => setName(event.target.value)} required placeholder="Enter your registered full name" /></label>}
-          <label>Email address<input type="email" autoComplete={mode === 'login' ? 'username' : 'email'} value={email} maxLength="254" onChange={event => setEmail(event.target.value)} required placeholder="name@college.edu" /></label>
-          <label className="auth-password-label">Password
+          {(mode === 'register' || (mode === 'login' && portal !== 'student')) && <label>Full name<input autoComplete="name" value={name} maxLength="100" onChange={event => setName(event.target.value)} required placeholder="Enter your registered full name" /></label>}
+          {mode !== 'reset' && <label>Email address<input type="email" autoComplete={mode === 'login' ? 'username' : 'email'} value={email} maxLength="254" onChange={event => setEmail(event.target.value)} required placeholder="name@college.edu" /></label>}
+          {['login', 'register', 'reset'].includes(mode) && <label className="auth-password-label">{mode === 'reset' ? 'New password' : 'Password'}
             <span className="auth-password-control">
-              <input type={passwordVisible ? 'text' : 'password'} autoComplete={mode === 'login' ? 'current-password' : 'new-password'} value={password} maxLength="72" onChange={event => setPassword(event.target.value)} required minLength={mode === 'register' ? '8' : undefined} placeholder={mode === 'register' ? 'Create a secure password' : 'Enter your password'} />
+              <input type={passwordVisible ? 'text' : 'password'} autoComplete={mode === 'login' ? 'current-password' : 'new-password'} value={password} maxLength="72" onChange={event => setPassword(event.target.value)} required minLength={mode === 'register' || mode === 'reset' ? '8' : undefined} placeholder={mode === 'login' ? 'Enter your password' : 'Create a secure password'} />
               <button type="button" className="auth-password-toggle" aria-label={passwordVisible ? 'Hide password' : 'Show password'} onClick={() => setPasswordVisible(value => !value)}>{passwordVisible ? <EyeOff size={17}/> : <Eye size={17}/>}</button>
             </span>
-            {mode === 'register' && <small className="auth-password-hint">8–72 characters, including uppercase, lowercase, a number, and a symbol.</small>}
-          </label>
-          {mode === 'register' && <label className="auth-password-label">Confirm password
+            {['register', 'reset'].includes(mode) && <small className="auth-password-hint">8–72 characters, including uppercase, lowercase, a number, and a symbol.</small>}
+          </label>}
+          {['register', 'reset'].includes(mode) && <label className="auth-password-label">Confirm password
             <span className="auth-password-control">
               <input type={confirmPasswordVisible ? 'text' : 'password'} autoComplete="new-password" value={confirmPassword} maxLength="72" onChange={event => setConfirmPassword(event.target.value)} required minLength="8" placeholder="Re-enter your password" />
               <button type="button" className="auth-password-toggle" aria-label={confirmPasswordVisible ? 'Hide confirm password' : 'Show confirm password'} onClick={() => setConfirmPasswordVisible(value => !value)}>{confirmPasswordVisible ? <EyeOff size={17}/> : <Eye size={17}/>}</button>
             </span>
           </label>}
           {error && <p className="form-error" role="alert">{error}</p>}
-          <button className="primary-button auth-submit" type="submit" disabled={busy}>{busy ? 'Please wait...' : mode === 'login' ? 'Sign in' : 'Create account'}</button>
-          <button type="button" className="auth-switch" disabled={busy} onClick={() => { setMode(mode === 'login' ? 'register' : 'login'); setError(''); setSuccess(''); setConfirmPassword('') }}>
-            {mode === 'login' ? 'New to CampusMind? Create an account' : 'Already have an account? Sign in'}
+          <button className="primary-button auth-submit" type="submit" disabled={busy}>{busy ? 'Please wait...' : mode === 'login' ? 'Sign in' : mode === 'register' ? 'Create account' : mode === 'forgot' ? 'Send reset link' : 'Reset password'}</button>
+          {mode === 'login' && <button type="button" className="auth-switch auth-forgot-link" disabled={busy} onClick={() => { setMode('forgot'); setError(''); setSuccess('') }}>Forgot password?</button>}
+          <button type="button" className="auth-switch" disabled={busy} onClick={() => {
+            setMode(mode === 'login' || mode === 'reset' ? 'register' : 'login')
+            setError('')
+            setSuccess('')
+            setConfirmPassword('')
+          }}>
+            {mode === 'login' ? 'New to CampusMind? Create an account' : 'Back to sign in'}
           </button>
         </form>
       </main>
