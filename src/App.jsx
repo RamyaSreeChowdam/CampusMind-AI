@@ -1838,6 +1838,8 @@ function AuthModal({ onClose, onAuthenticated }) {
   const [branch, setBranch] = useState(departments[0].name)
   const [name, setName] = useState('')
   const [email, setEmail] = useState('')
+  const [facultyId, setFacultyId] = useState('')
+  const [hodDepartmentId, setHodDepartmentId] = useState('')
   const [password, setPassword] = useState('')
   const [confirmPassword, setConfirmPassword] = useState('')
   const [passwordVisible, setPasswordVisible] = useState(false)
@@ -1876,7 +1878,15 @@ function AuthModal({ onClose, onAuthenticated }) {
       const body = mode === 'login'
         ? { ...(portal !== 'student' ? { name } : {}), email, password, portal, ...(portal === 'faculty' || portal === 'department' ? { department: branch } : {}) }
         : mode === 'register'
-          ? { name, email, password, confirmPassword, role: 'student' }
+          ? {
+            name,
+            email,
+            password,
+            confirmPassword,
+            role: portal,
+            ...(portal === 'faculty' ? { facultyId, department: branch } : {}),
+            ...(portal === 'department' ? { hodDepartmentId, department: branch } : {}),
+          }
           : mode === 'forgot'
             ? { email }
             : { token: resetToken, password, confirmPassword }
@@ -1890,6 +1900,9 @@ function AuthModal({ onClose, onAuthenticated }) {
       if (mode === 'register') {
         setMode('login')
         setName('')
+        setEmail('')
+        setFacultyId('')
+        setHodDepartmentId('')
         setPassword('')
         setConfirmPassword('')
         setPortal('student')
@@ -1937,11 +1950,19 @@ function AuthModal({ onClose, onAuthenticated }) {
           <p className="auth-description">{mode === 'login'
             ? 'Sign in to your existing workspace.'
             : mode === 'register'
-              ? 'Create a student account. Faculty and department accounts are provisioned by an administrator.'
+              ? portal === 'student'
+                ? 'Create a student account.'
+                : 'Faculty and Department / HOD accounts must be provisioned by an authorized administrator. Selecting a portal does not grant access.'
               : mode === 'reset'
                 ? 'Enter a new password for your CampusMind account.'
                 : 'Enter your account email. If it is registered, we will send password reset instructions.'}</p>
           {success && <p className="auth-success" role="status">{success}</p>}
+          {mode === 'register' && <div className="role-picker register-role-picker" role="group" aria-label="Choose an account portal">
+            {[['student', 'Student'], ['faculty', 'Faculty'], ['department', 'Department / HOD']].map(([value, label]) => (
+              <button key={value} type="button" className={portal === value ? 'selected' : ''} aria-pressed={portal === value} onClick={() => { setPortal(value); setError('') }}>{label}</button>
+            ))}
+          </div>}
+          {mode === 'register' && portal !== 'student' && <p className="auth-registration-notice" role="note">Staff accounts can only be created by an authorized administrator. Public registration will not activate a faculty or department account.</p>}
           {mode === 'login' && <div className="role-picker" role="group" aria-label="Choose your login portal">
             {[['student', 'Student'], ['faculty', 'Faculty'], ['department', 'Department / HOD'], ['admin', 'Administrator']].map(([value, label]) => (
               <button key={value} type="button" className={portal === value ? 'selected' : ''} aria-pressed={portal === value} onClick={() => { setPortal(value); setError('') }}>{label}</button>
@@ -1954,6 +1975,18 @@ function AuthModal({ onClose, onAuthenticated }) {
           </label>}
           {(mode === 'register' || (mode === 'login' && portal !== 'student')) && <label>Full name<input autoComplete="name" value={name} maxLength="100" onChange={event => setName(event.target.value)} required placeholder="Enter your registered full name" /></label>}
           {mode !== 'reset' && <label>Email address<input type="email" autoComplete={mode === 'login' ? 'username' : 'email'} value={email} maxLength="254" onChange={event => setEmail(event.target.value)} required placeholder="name@college.edu" /></label>}
+          {mode === 'register' && portal === 'faculty' && <>
+            <label>Faculty ID / Employee ID<input value={facultyId} maxLength="50" onChange={event => setFacultyId(event.target.value)} required placeholder="Enter your faculty or employee ID" /></label>
+            <label>Department<select value={branch} onChange={event => setBranch(event.target.value)} required>
+              {departments.map(item => <option value={item.name} key={item.name}>{item.name}</option>)}
+            </select></label>
+          </>}
+          {mode === 'register' && portal === 'department' && <>
+            <label>HOD / Department ID<input value={hodDepartmentId} maxLength="50" onChange={event => setHodDepartmentId(event.target.value)} required placeholder="Enter your HOD or department ID" /></label>
+            <label>Department Name<select value={branch} onChange={event => setBranch(event.target.value)} required>
+              {departments.map(item => <option value={item.name} key={item.name}>{item.name}</option>)}
+            </select></label>
+          </>}
           {['login', 'register', 'reset'].includes(mode) && <label className="auth-password-label">{mode === 'reset' ? 'New password' : 'Password'}
             <span className="auth-password-control">
               <input type={passwordVisible ? 'text' : 'password'} autoComplete={mode === 'login' ? 'current-password' : 'new-password'} value={password} maxLength="72" onChange={event => setPassword(event.target.value)} required minLength={mode === 'register' || mode === 'reset' ? '8' : undefined} placeholder={mode === 'login' ? 'Enter your password' : 'Create a secure password'} />
@@ -1971,7 +2004,9 @@ function AuthModal({ onClose, onAuthenticated }) {
           <button className="primary-button auth-submit" type="submit" disabled={busy}>{busy ? 'Please wait...' : mode === 'login' ? 'Sign in' : mode === 'register' ? 'Create account' : mode === 'forgot' ? 'Send reset link' : 'Reset password'}</button>
           {mode === 'login' && <button type="button" className="auth-switch auth-forgot-link" disabled={busy} onClick={() => { setMode('forgot'); setError(''); setSuccess('') }}>Forgot password?</button>}
           <button type="button" className="auth-switch" disabled={busy} onClick={() => {
-            setMode(mode === 'login' || mode === 'reset' ? 'register' : 'login')
+            const nextMode = mode === 'login' || mode === 'reset' ? 'register' : 'login'
+            setMode(nextMode)
+            if (nextMode === 'register') setPortal('student')
             setError('')
             setSuccess('')
             setConfirmPassword('')

@@ -1473,6 +1473,19 @@ td{color:#596277}
   background: #e8f7f4;
   color: #147c73;
 }
+.auth-modal .register-role-picker {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+.auth-modal .auth-registration-notice {
+  margin: -4px 0 14px;
+  padding: 10px 12px;
+  border: 1px solid #e8d9ad;
+  border-radius: 9px;
+  background: #fffaf0;
+  color: #745d2b;
+  font-size: 12px;
+  line-height: 1.45;
+}
 .auth-password-control {
   position: relative;
   display: flex;
@@ -1539,6 +1552,9 @@ td{color:#596277}
   .auth-main {
     align-items: start;
     padding: 64px 20px 24px;
+  }
+  .auth-modal .register-role-picker {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
   .auth-modal {
     margin: auto 0;
