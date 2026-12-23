@@ -29,6 +29,7 @@ This can result in:
 
 CampusMind AI addresses these challenges through AI-driven automation and multi-agent coordination.
 Students can register themselves. Faculty, department, and administrator accounts can be provisioned by an authorized administrator from the in-app user management page; public registration still rejects privileged roles. Disabling accounts preserves existing complaint records.
+The administrator dashboard summarizes students, faculty, HODs, and all five departments. HOD and Faculty accounts require a department assignment, and HOD complaint, map, and analytics data is restricted to that department.
 The sign-in screen provides Student, Faculty, Department / HOD, and Administrator portals. Students sign in with email and password; staff and administrators also enter their registered full name. Faculty and Department / HOD users select their branch, which the server checks against the account. Student registration requires a confirmed password of 8–72 characters with uppercase, lowercase, a number, and a symbol. HOD access uses a department account assigned to the relevant department.
 Password recovery uses a one-time, 30-minute reset link sent through the existing Resend integration. Configure `RESEND_API_KEY` and a verified sender in `EMAIL_FROM`; Render supplies `RENDER_EXTERNAL_URL` automatically, while other deployments should set an HTTPS `PUBLIC_APP_URL`. Recovery is deliberately unavailable when email delivery is not configured.
 
