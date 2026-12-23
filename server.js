@@ -893,6 +893,38 @@ app.get('/api/admin/users', auth, requireRole('admin'), async (req, res, next) =
   }
 })
 
+app.get('/api/admin/summary', auth, requireRole('admin'), async (req, res, next) => {
+  try {
+    const [roleCounts, departmentCounts] = await Promise.all([
+      User.aggregate([
+        { $match: { organizationId: req.user.organizationId } },
+        { $group: { _id: '$role', total: { $sum: 1 } } },
+      ]),
+      User.aggregate([
+        { $match: { organizationId: req.user.organizationId, department: { $in: DEPARTMENTS }, role: { $in: ['department', 'faculty'] } } },
+        { $group: { _id: { department: '$department', role: '$role' }, total: { $sum: 1 } } },
+      ]),
+    ])
+    const countsByRole = Object.fromEntries(roleCounts.map(item => [item._id, item.total]))
+    const countsByDepartment = new Map()
+    for (const item of departmentCounts) {
+      const counts = countsByDepartment.get(item._id.department) || { hods: 0, faculty: 0 }
+      if (item._id.role === 'department') counts.hods = item.total
+      if (item._id.role === 'faculty') counts.faculty = item.total
+      countsByDepartment.set(item._id.department, counts)
+    }
+    res.json({
+      totalStudents: countsByRole.student || 0,
+      totalFaculty: countsByRole.faculty || 0,
+      totalHods: countsByRole.department || 0,
+      totalDepartments: DEPARTMENTS.length,
+      departments: DEPARTMENTS.map(name => ({ name, ...(countsByDepartment.get(name) || { hods: 0, faculty: 0 }) })),
+    })
+  } catch (error) {
+    next(error)
+  }
+})
+
 app.post('/api/admin/users', auth, requireRole('admin'), async (req, res, next) => {
   try {
     const name = typeof req.body.name === 'string' ? req.body.name.trim() : ''
@@ -906,19 +938,22 @@ app.post('/api/admin/users', auth, requireRole('admin'), async (req, res, next) 
     if (password.length < 8 || password.length > 128) {
       return res.status(400).json({ error: 'Set a temporary password between 8 and 128 characters' })
     }
+    if (Buffer.byteLength(password, 'utf8') > 72
+      || !/[a-z]/.test(password)
+      || !/[A-Z]/.test(password)
+      || !/\d/.test(password)
+      || !/[^A-Za-z0-9]/.test(password)) {
+      return res.status(400).json({ error: 'Password must be 8–72 characters with an uppercase letter, lowercase letter, number, and symbol' })
+    }
     if (!['student', 'faculty', 'department', 'admin'].includes(role)) {
       return res.status(400).json({ error: 'Select a valid account role' })
     }
-    if (role === 'department' && !DEPARTMENTS.includes(department)) {
-      return res.status(400).json({ error: 'Department accounts must be assigned to a valid department' })
+    if (['department', 'faculty'].includes(role) && !DEPARTMENTS.includes(department)) {
+      return res.status(400).json({ error: 'HOD and faculty accounts must be assigned to a valid department' })
     }
     if (['student', 'admin'].includes(role) && department) {
       return res.status(400).json({ error: 'Student and administrator accounts cannot be assigned to a department' })
     }
-    if (role === 'faculty' && department && !DEPARTMENTS.includes(department)) {
-      return res.status(400).json({ error: 'Select a valid department for this faculty member' })
-    }
-
     const user = await User.create({
       name,
       email,
@@ -949,16 +984,12 @@ app.patch('/api/admin/users/:id', auth, requireRole('admin'), async (req, res, n
     if (!nextName || nextName.length > 100) return res.status(400).json({ error: 'Name must be between 1 and 100 characters' })
     if (!['student', 'faculty', 'department', 'admin'].includes(nextRole)) return res.status(400).json({ error: 'Select a valid account role' })
     if (typeof nextIsActive !== 'boolean') return res.status(400).json({ error: 'Account status must be active or disabled' })
-    if (nextRole === 'department' && !DEPARTMENTS.includes(nextDepartment)) {
-      return res.status(400).json({ error: 'Department accounts must be assigned to a valid department' })
+    if (['department', 'faculty'].includes(nextRole) && !DEPARTMENTS.includes(nextDepartment)) {
+      return res.status(400).json({ error: 'HOD and faculty accounts must be assigned to a valid department' })
     }
     if (['student', 'admin'].includes(nextRole) && nextDepartment) {
       return res.status(400).json({ error: 'Student and administrator accounts cannot be assigned to a department' })
     }
-    if (nextRole === 'faculty' && nextDepartment && !DEPARTMENTS.includes(nextDepartment)) {
-      return res.status(400).json({ error: 'Select a valid department for this faculty member' })
-    }
-
     const isSelf = String(user._id) === req.user.sub
     if (isSelf && (!nextIsActive || nextRole !== 'admin')) {
       return res.status(409).json({ error: 'You cannot disable or demote your own administrator account' })
@@ -1109,8 +1140,11 @@ app.get('/api/complaints', auth, async (req, res, next) => {
 
 app.get('/api/map', auth, async (req, res, next) => {
   try {
+    const scope = req.user.role === 'department'
+      ? complaintScope(req.user)
+      : { organizationId: req.user.organizationId }
     const [data] = await Complaint.aggregate([
-      { $match: { organizationId: req.user.organizationId } },
+      { $match: scope },
       {
         $facet: {
           totals: [

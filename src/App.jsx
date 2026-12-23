@@ -1389,6 +1389,7 @@ function WorkspacePage({ activeNav, complaints, stats, user, onReport, onRefresh
 
 function AdminUserManagement({ user: currentUser }) {
   const [users, setUsers] = useState([])
+  const [summary, setSummary] = useState(null)
   const [edits, setEdits] = useState({})
   const [form, setForm] = useState({ name: '', email: '', password: '', role: 'department', department: departments[0].name })
   const [loading, setLoading] = useState(true)
@@ -1398,8 +1399,12 @@ function AdminUserManagement({ user: currentUser }) {
   const [notice, setNotice] = useState('')
 
   async function reloadUsers() {
-    const data = await api('/api/admin/users')
+    const [data, dashboard] = await Promise.all([
+      api('/api/admin/users'),
+      api('/api/admin/summary'),
+    ])
     setUsers(data.users)
+    setSummary(dashboard)
     setEdits(Object.fromEntries(data.users.map(user => [user.id, {
       name: user.name,
       role: user.role,
@@ -1477,14 +1482,38 @@ function AdminUserManagement({ user: currentUser }) {
 
   return (
     <section className="admin-user-management">
+      <div className="admin-dashboard-intro">
+        <div><p className="eyebrow">ADMIN DASHBOARD</p><h2>Academic departments & accounts</h2><p>Manage HOD and Faculty access across all five departments.</p></div>
+      </div>
+      <section className="stats-grid admin-summary-grid" aria-label="Campus account totals">
+        <StatCard title="Total students" value={summary?.totalStudents ?? '—'} icon={GraduationCap} tone="purple" />
+        <StatCard title="Total faculty" value={summary?.totalFaculty ?? '—'} icon={Users} tone="green" />
+        <StatCard title="Total HODs" value={summary?.totalHods ?? '—'} icon={ShieldCheck} tone="amber" />
+        <StatCard title="Departments" value={summary?.totalDepartments ?? departments.length} icon={Building2} tone="red" />
+      </section>
+      <div className="card admin-department-management">
+        <div className="card-header"><div><h2>Department Management</h2><p>Department accounts and faculty assignments</p></div></div>
+        <div className="admin-department-grid">
+          {(summary?.departments || departments.map(item => ({ name: item.name, hods: 0, faculty: 0 }))).map(item => {
+            const department = departments.find(entry => entry.name === item.name)
+            const DepartmentIcon = department?.icon || Building2
+            return <article className="admin-department-card" key={item.name}>
+              <span className="department-logo" style={{ '--department-color': department?.color || '#7669dc' }}><DepartmentIcon size={18}/></span>
+              <strong>{item.name}</strong>
+              <div><span>HODs</span><b>{item.hods}</b></div>
+              <div><span>Faculty</span><b>{item.faculty}</b></div>
+            </article>
+          })}
+        </div>
+      </div>
       <div className="card admin-user-create">
-        <div className="card-header"><div><h2>Provision a campus account</h2><p>Staff and administrator access is created by an authorized administrator.</p></div></div>
+        <div className="card-header"><div><h2>Create a campus account</h2><p>Provision HOD and Faculty accounts with a department assignment.</p></div></div>
         <form onSubmit={createUser}>
           <label>Full name<input value={form.name} maxLength="100" required onChange={event => setForm(current => ({ ...current, name: event.target.value }))} /></label>
           <label>Email<input type="email" autoComplete="email" value={form.email} maxLength="254" required onChange={event => setForm(current => ({ ...current, email: event.target.value }))} /></label>
-          <label>Temporary password<input type="password" autoComplete="new-password" value={form.password} minLength="8" maxLength="128" required onChange={event => setForm(current => ({ ...current, password: event.target.value }))} /></label>
-          <label>Role<select value={form.role} onChange={event => setForm(current => ({ ...current, role: event.target.value }))}>
-            <option value="department">Department staff</option><option value="faculty">Faculty</option><option value="student">Student</option><option value="admin">Administrator</option>
+          <label>Temporary password<input type="password" autoComplete="new-password" value={form.password} minLength="8" maxLength="72" required onChange={event => setForm(current => ({ ...current, password: event.target.value }))} /><small>Use uppercase, lowercase, a number, and a symbol.</small></label>
+          <label>Account role<select value={form.role} onChange={event => setForm(current => ({ ...current, role: event.target.value }))}>
+            <option value="department">HOD / Department</option><option value="faculty">Faculty</option><option value="student">Student</option><option value="admin">Administrator</option>
           </select></label>
           {['department', 'faculty'].includes(form.role) && <label>Department<select value={form.department} onChange={event => setForm(current => ({ ...current, department: event.target.value }))}>
             {departments.map(item => <option value={item.name} key={item.name}>{item.name}</option>)}
@@ -1506,7 +1535,7 @@ function AdminUserManagement({ user: currentUser }) {
                 return <tr key={user.id}>
                   <td><input aria-label={`Name for ${user.email}`} value={edit?.name || ''} maxLength="100" onChange={event => updateUserEdit(user.id, 'name', event.target.value)} /><small>{user.email}</small></td>
                   <td><select aria-label={`Role for ${user.name}`} value={edit?.role || user.role} onChange={event => updateUserEdit(user.id, 'role', event.target.value)}>
-                    <option value="student">Student</option><option value="faculty">Faculty</option><option value="department">Department</option><option value="admin">Admin</option>
+                    <option value="student">Student</option><option value="faculty">Faculty</option><option value="department">HOD / Department</option><option value="admin">Admin</option>
                   </select></td>
                   <td>{['department', 'faculty'].includes(edit?.role) ? <select aria-label={`Department for ${user.name}`} value={edit.department} onChange={event => updateUserEdit(user.id, 'department', event.target.value)}>
                     <option value="">Select department</option>{departments.map(item => <option value={item.name} key={item.name}>{item.name}</option>)}

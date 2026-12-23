@@ -1362,6 +1362,60 @@ td{color:#596277}
   display: grid;
   gap: 16px;
 }
+.admin-dashboard-intro {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-end;
+}
+.admin-dashboard-intro h2 {
+  margin: 0;
+  font-family: Manrope, sans-serif;
+  font-size: 22px;
+}
+.admin-dashboard-intro > div > p:last-child {
+  margin: 5px 0 0;
+  color: var(--campus-muted);
+  font-size: 12px;
+}
+.admin-summary-grid {
+  margin: 0;
+}
+.admin-department-management {
+  min-width: 0;
+  padding: 18px;
+}
+.admin-department-management .card-header {
+  margin-bottom: 16px;
+}
+.admin-department-grid {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 10px;
+}
+.admin-department-card {
+  display: grid;
+  grid-template-columns: 38px 1fr;
+  align-items: center;
+  gap: 9px;
+  min-width: 0;
+  padding: 12px;
+  border: 1px solid var(--campus-border);
+  border-radius: 10px;
+}
+.admin-department-card > strong {
+  overflow-wrap: anywhere;
+  font-size: 12px;
+}
+.admin-department-card > div {
+  display: flex;
+  justify-content: space-between;
+  grid-column: span 2;
+  color: var(--campus-muted);
+  font-size: 11px;
+}
+.admin-department-card > div b {
+  color: var(--campus-text);
+}
 .admin-user-create,
 .admin-user-list {
   min-width: 0;
@@ -1434,6 +1488,12 @@ td{color:#596277}
   margin: 14px 0 0;
 }
 @media(max-width:600px) {
+  .admin-department-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .admin-dashboard-intro h2 {
+    font-size: 19px;
+  }
   .admin-user-create,
   .admin-user-list {
     padding: 14px;
