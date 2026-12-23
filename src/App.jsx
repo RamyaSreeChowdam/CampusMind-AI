@@ -268,7 +268,7 @@ function App() {
     localStorage.setItem('campusmind_token', auth.token)
     localStorage.setItem('campusmind_user', JSON.stringify(auth.user))
     setUser(auth.user)
-    setActiveNav(auth.user.role === 'department' ? 'Departments' : 'Overview')
+    setActiveNav(auth.user.role === 'department' ? 'Departments' : auth.user.role === 'faculty' ? 'My Complaints' : 'Overview')
     setTokenReady(true)
     setShowAuth(false)
     if (reportAfterAuth) {
@@ -1391,7 +1391,8 @@ function AdminUserManagement({ user: currentUser }) {
   const [users, setUsers] = useState([])
   const [summary, setSummary] = useState(null)
   const [edits, setEdits] = useState({})
-  const [form, setForm] = useState({ name: '', email: '', password: '', role: 'department', department: departments[0].name })
+  const [form, setForm] = useState({ name: '', email: '', password: '', role: 'department', staffId: '', department: departments[0].name })
+  const [userSearch, setUserSearch] = useState('')
   const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState(false)
   const [savingUserId, setSavingUserId] = useState('')
@@ -1408,6 +1409,7 @@ function AdminUserManagement({ user: currentUser }) {
     setEdits(Object.fromEntries(data.users.map(user => [user.id, {
       name: user.name,
       role: user.role,
+      staffId: user.staffId || '',
       department: user.department || '',
       isActive: user.isActive !== false,
     }])))
@@ -1446,10 +1448,11 @@ function AdminUserManagement({ user: currentUser }) {
           email: form.email,
           password: form.password,
           role: form.role,
+          staffId: ['department', 'faculty'].includes(form.role) ? form.staffId : '',
           department: ['department', 'faculty'].includes(form.role) ? form.department : '',
         }),
       })
-      setForm({ name: '', email: '', password: '', role: 'department', department: departments[0].name })
+      setForm({ name: '', email: '', password: '', role: 'department', staffId: '', department: departments[0].name })
       await reloadUsers()
       setNotice('Account created. Share the temporary password with the user securely.')
     } catch (createError) {
@@ -1479,6 +1482,14 @@ function AdminUserManagement({ user: currentUser }) {
       setSavingUserId('')
     }
   }
+
+  const normalizedUserSearch = userSearch.trim().toLocaleLowerCase()
+  const filteredUsers = users.filter(user => {
+    const edit = edits[user.id]
+    return `${edit?.name || user.name} ${user.email} ${edit?.role || user.role} ${edit?.staffId || user.staffId || ''} ${edit?.department || user.department || ''}`
+      .toLocaleLowerCase()
+      .includes(normalizedUserSearch)
+  })
 
   return (
     <section className="admin-user-management">
@@ -1515,6 +1526,7 @@ function AdminUserManagement({ user: currentUser }) {
           <label>Account role<select value={form.role} onChange={event => setForm(current => ({ ...current, role: event.target.value }))}>
             <option value="department">HOD / Department</option><option value="faculty">Faculty</option><option value="student">Student</option><option value="admin">Administrator</option>
           </select></label>
+          {['department', 'faculty'].includes(form.role) && <label>{form.role === 'faculty' ? 'Faculty ID / Employee ID' : 'HOD / Department ID'}<input value={form.staffId} maxLength="50" required onChange={event => setForm(current => ({ ...current, staffId: event.target.value }))} /></label>}
           {['department', 'faculty'].includes(form.role) && <label>Department<select value={form.department} onChange={event => setForm(current => ({ ...current, department: event.target.value }))}>
             {departments.map(item => <option value={item.name} key={item.name}>{item.name}</option>)}
           </select></label>}
@@ -1523,13 +1535,14 @@ function AdminUserManagement({ user: currentUser }) {
       </div>
       <div className="card admin-user-list">
         <div className="card-header"><div><h2>Campus users</h2><p>{users.length} account(s), with passwords and device tokens kept private.</p></div><button className="link-button" type="button" onClick={() => reloadUsers().catch(loadError => setError(loadError.message))}>Refresh</button></div>
+        <label className="admin-user-search">Search accounts<input type="search" value={userSearch} onChange={event => setUserSearch(event.target.value)} placeholder="Name, email, ID, role, or department" /></label>
         {error && <p className="form-error" role="alert">{error}</p>}
         {notice && <p className="status-success" role="status">{notice}</p>}
-        {loading ? <p className="admin-user-message">Loading accounts…</p> : users.length === 0 ? <p className="admin-user-message">No campus accounts found.</p> : (
+        {loading ? <p className="admin-user-message">Loading accounts…</p> : users.length === 0 ? <p className="admin-user-message">No campus accounts found.</p> : filteredUsers.length === 0 ? <p className="admin-user-message">No accounts match your search.</p> : (
           <div className="table-wrap">
             <table className="admin-user-table">
-              <thead><tr><th>User</th><th>Role</th><th>Department</th><th>Account</th><th>Action</th></tr></thead>
-              <tbody>{users.map(user => {
+              <thead><tr><th>User</th><th>Role</th><th>Staff ID</th><th>Department</th><th>Account</th><th>Action</th></tr></thead>
+              <tbody>{filteredUsers.map(user => {
                 const edit = edits[user.id]
                 const isSelf = user.id === currentUser?.id
                 return <tr key={user.id}>
@@ -1537,6 +1550,7 @@ function AdminUserManagement({ user: currentUser }) {
                   <td><select aria-label={`Role for ${user.name}`} value={edit?.role || user.role} onChange={event => updateUserEdit(user.id, 'role', event.target.value)}>
                     <option value="student">Student</option><option value="faculty">Faculty</option><option value="department">HOD / Department</option><option value="admin">Admin</option>
                   </select></td>
+                  <td>{['department', 'faculty'].includes(edit?.role) ? <input aria-label={`${edit?.role === 'faculty' ? 'Faculty / Employee ID' : 'HOD / Department ID'} for ${user.name}`} value={edit.staffId} maxLength="50" onChange={event => updateUserEdit(user.id, 'staffId', event.target.value)} /> : '—'}</td>
                   <td>{['department', 'faculty'].includes(edit?.role) ? <select aria-label={`Department for ${user.name}`} value={edit.department} onChange={event => updateUserEdit(user.id, 'department', event.target.value)}>
                     <option value="">Select department</option>{departments.map(item => <option value={item.name} key={item.name}>{item.name}</option>)}
                   </select> : '—'}</td>

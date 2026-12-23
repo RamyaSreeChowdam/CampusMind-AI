@@ -61,6 +61,7 @@ const userSchema = new Schema({
   resetTokenHash: String,
   resetTokenExpiresAt: Date,
   role: { type: String, required: true, enum: ['student', 'faculty', 'department', 'admin'] },
+  staffId: { type: String, trim: true },
   department: String,
   phone: String,
   isActive: { type: Boolean, default: true },
@@ -75,6 +76,10 @@ const userSchema = new Schema({
   }],
   organizationId: { type: String, required: true, index: true },
 }, { timestamps: true })
+userSchema.index({ organizationId: 1, staffId: 1 }, {
+  unique: true,
+  partialFilterExpression: { staffId: { $type: 'string' } },
+})
 
 const timelineSchema = new Schema({
   status: { type: String, required: true },
@@ -679,6 +684,7 @@ function userView(user) {
     name: user.name,
     email: user.email,
     role: user.role,
+    staffId: user.staffId || '',
     department: user.department,
     phone: user.phone || '',
     isActive: user.isActive !== false,
@@ -912,7 +918,7 @@ app.get('/api/departments', auth, (req, res) => {
 app.get('/api/admin/users', auth, requireRole('admin'), async (req, res, next) => {
   try {
     const users = await User.find({ organizationId: req.user.organizationId })
-      .select('name email role department phone isActive notificationPreferences')
+      .select('name email role staffId department phone isActive notificationPreferences')
       .sort({ name: 1 })
       .limit(500)
       .lean()
@@ -961,6 +967,7 @@ app.post('/api/admin/users', auth, requireRole('admin'), async (req, res, next) 
     const password = typeof req.body.password === 'string' ? req.body.password : ''
     const role = req.body.role
     const department = typeof req.body.department === 'string' ? req.body.department.trim() : ''
+    const staffId = typeof req.body.staffId === 'string' ? req.body.staffId.trim().toUpperCase() : ''
     if (!name || name.length > 100 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || email.length > 254) {
       return res.status(400).json({ error: 'Enter a name (up to 100 characters) and a valid email address' })
     }
@@ -980,6 +987,9 @@ app.post('/api/admin/users', auth, requireRole('admin'), async (req, res, next) 
     if (['department', 'faculty'].includes(role) && !DEPARTMENTS.includes(department)) {
       return res.status(400).json({ error: 'HOD and faculty accounts must be assigned to a valid department' })
     }
+    if (['department', 'faculty'].includes(role) && (!staffId || staffId.length > 50)) {
+      return res.status(400).json({ error: 'Enter an HOD / Department ID or Faculty / Employee ID (up to 50 characters)' })
+    }
     if (['student', 'admin'].includes(role) && department) {
       return res.status(400).json({ error: 'Student and administrator accounts cannot be assigned to a department' })
     }
@@ -988,13 +998,20 @@ app.post('/api/admin/users', auth, requireRole('admin'), async (req, res, next) 
       email,
       passwordHash: await bcrypt.hash(password, 10),
       role,
+      staffId: ['department', 'faculty'].includes(role) ? staffId : undefined,
       department: department || undefined,
       organizationId: req.user.organizationId,
       isActive: true,
     })
     res.status(201).json({ user: userView(user) })
   } catch (error) {
-    if (error.code === 11000) return res.status(409).json({ error: 'An account already exists for this email' })
+    if (error.code === 11000) {
+      return res.status(409).json({
+        error: error.keyPattern?.staffId
+          ? 'An account already exists with this faculty or HOD ID'
+          : 'An account already exists for this email',
+      })
+    }
     next(error)
   }
 })
@@ -1006,6 +1023,9 @@ app.patch('/api/admin/users/:id', auth, requireRole('admin'), async (req, res, n
     if (!user) return res.status(404).json({ error: 'User not found' })
 
     const { name, role, department, isActive } = req.body
+    const staffId = req.body.staffId === undefined
+      ? user.staffId || ''
+      : typeof req.body.staffId === 'string' ? req.body.staffId.trim().toUpperCase() : ''
     const nextName = name === undefined ? user.name : (typeof name === 'string' ? name.trim() : '')
     const nextRole = role === undefined ? user.role : role
     const nextDepartment = department === undefined ? user.department : (typeof department === 'string' ? department.trim() : '')
@@ -1015,6 +1035,12 @@ app.patch('/api/admin/users/:id', auth, requireRole('admin'), async (req, res, n
     if (typeof nextIsActive !== 'boolean') return res.status(400).json({ error: 'Account status must be active or disabled' })
     if (['department', 'faculty'].includes(nextRole) && !DEPARTMENTS.includes(nextDepartment)) {
       return res.status(400).json({ error: 'HOD and faculty accounts must be assigned to a valid department' })
+    }
+    const existingStaffWithoutId = ['department', 'faculty'].includes(user.role)
+      && !user.staffId
+      && ['department', 'faculty'].includes(nextRole)
+    if (['department', 'faculty'].includes(nextRole) && ((!staffId && !existingStaffWithoutId) || staffId.length > 50)) {
+      return res.status(400).json({ error: 'Enter an HOD / Department ID or Faculty / Employee ID (up to 50 characters)' })
     }
     if (['student', 'admin'].includes(nextRole) && nextDepartment) {
       return res.status(400).json({ error: 'Student and administrator accounts cannot be assigned to a department' })
@@ -1034,12 +1060,16 @@ app.patch('/api/admin/users/:id', auth, requireRole('admin'), async (req, res, n
 
     user.name = nextName
     user.role = nextRole
+    user.staffId = ['department', 'faculty'].includes(nextRole) ? staffId : undefined
     user.department = nextRole === 'department' || nextRole === 'faculty' ? (nextDepartment || undefined) : undefined
     user.isActive = nextIsActive
     await user.save()
     closeUserEventStreams(user._id)
     res.json({ user: userView(user) })
   } catch (error) {
+    if (error.code === 11000 && error.keyPattern?.staffId) {
+      return res.status(409).json({ error: 'An account already exists with this faculty or HOD ID' })
+    }
     next(error)
   }
 })
