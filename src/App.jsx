@@ -98,7 +98,10 @@ function playNotificationSound() {
 function App() {
   const [activeNav, setActiveNav] = useState('Overview')
   const [showReport, setShowReport] = useState(false)
-  const [showAuth, setShowAuth] = useState(() => new URLSearchParams(window.location.search).has('reset'))
+  const [showAuth, setShowAuth] = useState(() => {
+    const hasResetLink = new URLSearchParams(window.location.search).has('reset')
+    return hasResetLink || !localStorage.getItem('campusmind_token')
+  })
   const [mobileNav, setMobileNav] = useState(false)
   const [searchTerm, setSearchTerm] = useState('')
   const [campusMenuOpen, setCampusMenuOpen] = useState(false)
@@ -268,7 +271,13 @@ function App() {
     localStorage.setItem('campusmind_token', auth.token)
     localStorage.setItem('campusmind_user', JSON.stringify(auth.user))
     setUser(auth.user)
-    setActiveNav(auth.user.role === 'department' ? 'Departments' : auth.user.role === 'faculty' ? 'My Complaints' : 'Overview')
+    setActiveNav(auth.user.role === 'department'
+      ? 'Departments'
+      : auth.user.role === 'faculty'
+        ? 'My Complaints'
+        : auth.user.role === 'admin'
+          ? 'Users'
+          : 'Overview')
     setTokenReady(true)
     setShowAuth(false)
     if (reportAfterAuth) {
@@ -295,6 +304,7 @@ function App() {
     setSelectedComplaintId('')
     setToastNotification(null)
     setLiveDataState('guest')
+    setShowAuth(true)
   }
 
   function navigateTo(page) {
@@ -706,7 +716,7 @@ function App() {
         onClose={() => setShowReport(false)}
         onSubmitted={loadLiveData}
       />}
-      {showAuth && <AuthModal onClose={() => setShowAuth(false)} onAuthenticated={handleAuthenticated} />}
+      {showAuth && <AuthModal required={!tokenReady} onClose={() => setShowAuth(false)} onAuthenticated={handleAuthenticated} />}
       {selectedCampusItem && <div className="location-info-backdrop" onMouseDown={event => {
         if (event.target === event.currentTarget) setSelectedCampusItem(null)
       }}>
@@ -1940,7 +1950,7 @@ function ReportModal({ onClose, onSubmitted, initialLocation, initialArea }) {
   )
 }
 
-function AuthModal({ onClose, onAuthenticated }) {
+function AuthModal({ onClose, onAuthenticated, required = false }) {
   const resetToken = useMemo(() => new URLSearchParams(window.location.search).get('reset') || '', [])
   const [mode, setMode] = useState(resetToken ? 'reset' : 'login')
   const [portal, setPortal] = useState('student')
@@ -2052,7 +2062,7 @@ function AuthModal({ onClose, onAuthenticated }) {
         </div>
       </aside>
       <main className="auth-main">
-        <button type="button" className="auth-close" onClick={onClose}><X size={19}/></button>
+        {!required && <button type="button" className="auth-close" onClick={onClose}><X size={19}/></button>}
         <form className="auth-modal" onSubmit={submit}>
           <p className="eyebrow">{mode === 'login' ? 'CAMPUS PORTAL' : mode === 'register' ? 'NEW ACCOUNT' : mode === 'reset' ? 'PASSWORD RESET' : 'ACCOUNT RECOVERY'}</p>
           <h2>{mode === 'login' ? 'Welcome back' : mode === 'register' ? 'Create your account' : mode === 'reset' ? 'Choose a new password' : 'Forgot your password?'}</h2>
