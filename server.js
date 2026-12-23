@@ -42,9 +42,6 @@ for (const [name, value] of [
 if (process.env.NODE_ENV === 'production' && !process.env.JWT_SECRET) {
   throw new Error('JWT_SECRET must be set in production')
 }
-if (process.env.NODE_ENV === 'production' && !process.env.ACCESS_KEY_HASH_SECRET) {
-  throw new Error('ACCESS_KEY_HASH_SECRET must be set in production')
-}
 if (process.env.NODE_ENV === 'production' && !process.env.MONGODB_URI) {
   throw new Error('MONGODB_URI must be set in production')
 }
