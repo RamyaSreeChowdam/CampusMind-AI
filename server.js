@@ -9,6 +9,13 @@ import fs from 'fs'
 import path from 'path'
 import crypto from 'crypto'
 import { fileURLToPath } from 'url'
+import {
+  ADMIN_ACCESS_KEY_ENV,
+  DEPARTMENTS,
+  matchFacultyAccessKey,
+  matchesAccessKey,
+  validateDepartmentAccessKey,
+} from './auth-access-keys.js'
 
 const app = express()
 if (process.env.RENDER) app.set('trust proxy', 1)
@@ -98,6 +105,14 @@ facultyInviteSchema.index({ organizationId: 1, email: 1 }, { unique: true })
 facultyInviteSchema.index({ organizationId: 1, staffId: 1 }, { unique: true })
 facultyInviteSchema.index({ expiresAt: 1 }, { expireAfterSeconds: 0 })
 
+const facultyAccessKeyUseSchema = new Schema({
+  keyHash: { type: String, required: true },
+  keyName: { type: String, required: true },
+  department: { type: String, required: true },
+  organizationId: { type: String, required: true },
+}, { timestamps: true })
+facultyAccessKeyUseSchema.index({ organizationId: 1, keyHash: 1 }, { unique: true })
+
 const timelineSchema = new Schema({
   status: { type: String, required: true },
   at: { type: Date, default: Date.now },
@@ -186,6 +201,8 @@ notificationSchema.index({ userId: 1, organizationId: 1, createdAt: -1 })
 
 const User = mongoose.models.CampusUser || mongoose.model('CampusUser', userSchema)
 const FacultyInvite = mongoose.models.FacultyInvite || mongoose.model('FacultyInvite', facultyInviteSchema)
+const FacultyAccessKeyUse = mongoose.models.FacultyAccessKeyUse
+  || mongoose.model('FacultyAccessKeyUse', facultyAccessKeyUseSchema)
 const Complaint = mongoose.models.CampusComplaint || mongoose.model('CampusComplaint', complaintSchema)
 const AgentExecution = mongoose.models.AgentExecution || mongoose.model('AgentExecution', agentExecutionSchema)
 const Notification = mongoose.models.CampusNotification || mongoose.model('CampusNotification', notificationSchema)
@@ -258,22 +275,6 @@ mongoose.connection.on('disconnected', () => {
 })
 if (!isAdminSetupCommand) void connectMongo()
 
-const DEPARTMENTS = ['CSE', 'CSE (AI & ML)', 'ECE', 'EEE', 'Data Science']
-const DEPARTMENT_ACCESS_KEY_ENV = {
-  CSE: 'DEPARTMENT_ACCESS_KEY_CSE',
-  'CSE (AI & ML)': 'DEPARTMENT_ACCESS_KEY_CSE_AI_ML',
-  ECE: 'DEPARTMENT_ACCESS_KEY_ECE',
-  EEE: 'DEPARTMENT_ACCESS_KEY_EEE',
-  'Data Science': 'DEPARTMENT_ACCESS_KEY_DATA_SCIENCE',
-}
-const ADMIN_ACCESS_KEY_ENV = 'ADMIN_MASTER_ACCESS_KEY'
-const FACULTY_ACCESS_KEYS = {
-  FACULTY_ACCESS_KEY_CSE01: 'CSE',
-  FACULTY_ACCESS_KEY_CSE02: 'CSE',
-  FACULTY_ACCESS_KEY_ECE01: 'ECE',
-  FACULTY_ACCESS_KEY_EEE01: 'EEE',
-  FACULTY_ACCESS_KEY_DS01: 'Data Science',
-}
 const CATEGORIES = [
   'Electrical issues',
   'Water supply',
@@ -756,15 +757,11 @@ function allowAuthAttempt(req, res, action) {
 
 function requireAccessKey(candidate, environmentVariable, res) {
   const expected = process.env[environmentVariable]
-  if (!expected) {
+  if (!expected || expected.length > 256) {
     res.status(503).json({ error: 'Secure registration is not configured for this role' })
     return false
   }
-  if (typeof candidate !== 'string' || candidate.length > 256
-    || !crypto.timingSafeEqual(
-      crypto.createHash('sha256').update(candidate).digest(),
-      crypto.createHash('sha256').update(expected).digest(),
-    )) {
+  if (!matchesAccessKey(candidate, expected)) {
     res.status(403).json({ error: 'Invalid access key' })
     return false
   }
@@ -772,29 +769,22 @@ function requireAccessKey(candidate, environmentVariable, res) {
 }
 
 function requireDepartmentAccessKey(candidate, department, res) {
-  const environmentVariable = DEPARTMENT_ACCESS_KEY_ENV[department]
-  const expected = process.env[environmentVariable]
-  if (!expected || expected.length < 32) {
-    res.status(503).json({
-      error: `${environmentVariable} must be configured with a random value of at least 32 characters`,
-    })
+  const validation = validateDepartmentAccessKey(candidate, department)
+  if (validation.status === 'unconfigured' || validation.status === 'misconfigured') {
+    res.status(503).json({ error: 'Department access keys are not configured correctly' })
     return false
   }
-  const duplicateDepartment = Object.entries(DEPARTMENT_ACCESS_KEY_ENV)
-    .find(([otherDepartment, otherEnvironmentVariable]) => (
-      otherDepartment !== department && process.env[otherEnvironmentVariable] === expected
-    ))
-  if (duplicateDepartment) {
-    res.status(503).json({
-      error: 'Department registration keys must be unique. Configure a different key for each department.',
-    })
+  if (validation.status !== 'matched') {
+    res.status(403).json({ error: 'Invalid department access key' })
     return false
   }
-  return requireAccessKey(candidate, environmentVariable, res)
+  return true
 }
 
 app.post('/api/auth/register', async (req, res, next) => {
   if (!allowAuthAttempt(req, res, 'register')) return
+  let facultyAccessKeyUseId
+  let accountCreated = false
   try {
     const submittedName = typeof req.body.name === 'string' ? req.body.name.trim() : ''
     const email = typeof req.body.email === 'string' ? req.body.email.trim().toLowerCase() : ''
@@ -807,7 +797,7 @@ app.post('/api/auth/register', async (req, res, next) => {
     if (!['student', 'faculty', 'department', 'admin'].includes(role)) {
       return res.status(403).json({ error: 'This account role is not permitted' })
     }
-    if (role !== 'department' && (!submittedName || submittedName.length > 100)) {
+    if (!submittedName || submittedName.length > 100) {
       return res.status(400).json({ error: 'Enter your name (up to 100 characters)' })
     }
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || email.length > 254) {
@@ -816,8 +806,10 @@ app.post('/api/auth/register', async (req, res, next) => {
     if (['faculty', 'department'].includes(role) && !DEPARTMENTS.includes(department)) {
       return res.status(400).json({ error: 'Select a valid department' })
     }
-    if (role === 'faculty' && (!staffId || staffId.length > 50)) {
-      return res.status(400).json({ error: 'Enter a valid Faculty / Employee ID (up to 50 characters)' })
+    if (['faculty', 'department'].includes(role) && (!staffId || staffId.length > 50)) {
+      return res.status(400).json({ error: role === 'department'
+        ? 'Enter a valid HOD / Department ID (up to 50 characters)'
+        : 'Enter a valid Faculty / Employee ID (up to 50 characters)' })
     }
     if (password !== confirmPassword) {
       return res.status(400).json({ error: 'Passwords do not match' })
@@ -838,26 +830,44 @@ app.post('/api/auth/register', async (req, res, next) => {
       if (!accessKey || accessKey.length > 256) return res.status(403).json({ error: 'Invalid, expired, or mismatched faculty access key' })
       const nameKey = submittedName.replace(/\s+/g, ' ').toLocaleLowerCase()
       const keyHash = crypto.createHash('sha256').update(accessKey).digest('hex')
-      const matchingInvite = await FacultyInvite.findOne({
+      const keyMatch = matchFacultyAccessKey(accessKey, department)
+      const activeInvite = await FacultyInvite.findOne({
         keyHash,
-        nameKey,
-        email,
-        staffId,
-        department,
         organizationId: 'north-campus',
         expiresAt: { $gt: new Date() },
-      }).select('_id').lean()
-      if (!matchingInvite) return res.status(403).json({ error: 'Invalid, expired, or mismatched faculty access key' })
-      facultyInviteId = matchingInvite._id
+      }).select('_id nameKey email staffId department').lean()
+      if (activeInvite) {
+        if (activeInvite.nameKey !== nameKey || activeInvite.email !== email
+          || activeInvite.staffId !== staffId || activeInvite.department !== department) {
+          return res.status(403).json({ error: 'Invalid, expired, or mismatched faculty access key' })
+        }
+        facultyInviteId = activeInvite._id
+      } else {
+        if (keyMatch.status === 'unconfigured' || keyMatch.status === 'misconfigured') {
+          return res.status(503).json({ error: 'Faculty access keys are not configured correctly' })
+        }
+        if (keyMatch.status !== 'matched') {
+          return res.status(403).json({ error: 'Invalid, expired, or mismatched faculty access key' })
+        }
+      }
       const emailOrIdExists = await User.exists({
         organizationId: 'north-campus',
         $or: [{ email }, { staffId }],
       })
       if (emailOrIdExists) return res.status(409).json({ error: 'An account already exists for this email or Faculty / Employee ID' })
+      if (keyMatch.status === 'matched') {
+        const keyUse = await FacultyAccessKeyUse.create({
+          keyHash,
+          keyName: keyMatch.environmentVariable,
+          department,
+          organizationId: 'north-campus',
+        })
+        facultyAccessKeyUseId = keyUse._id
+      }
     }
 
     const passwordHash = await bcrypt.hash(password, 10)
-    if (role === 'faculty') {
+    if (facultyInviteId) {
       const invite = await FacultyInvite.findOneAndDelete({
         _id: facultyInviteId,
         expiresAt: { $gt: new Date() },
@@ -866,14 +876,15 @@ app.post('/api/auth/register', async (req, res, next) => {
       registrationName = invite.name
     }
     const user = await User.create({
-      name: role === 'department' ? `${department} Department` : registrationName,
+      name: registrationName,
       email,
       passwordHash,
       role,
-      ...(role === 'faculty' ? { staffId, department } : {}),
+      ...(['faculty', 'department'].includes(role) ? { staffId, department } : {}),
       ...(role === 'department' ? { department } : {}),
       organizationId: 'north-campus',
     })
+    accountCreated = true
     const token = jwt.sign({
       sub: String(user._id),
       role: user.role,
@@ -883,7 +894,13 @@ app.post('/api/auth/register', async (req, res, next) => {
     }, jwtSecret, { expiresIn: '12h' })
     res.status(201).json({ token, user: userView(user) })
   } catch (error) {
+    if (facultyAccessKeyUseId && !accountCreated) {
+      await FacultyAccessKeyUse.deleteOne({ _id: facultyAccessKeyUseId })
+    }
     if (error.code === 11000) {
+      if (error.keyPattern?.keyHash) {
+        return res.status(409).json({ error: 'This faculty access key has already been used' })
+      }
       return res.status(409).json({
         error: error.keyPattern?.staffId
           ? 'An account already exists for this email or Faculty / Employee ID'
@@ -1144,21 +1161,18 @@ app.post('/api/admin/faculty-invites', auth, requireRole('admin'), async (req, r
       if (requestedAccessKey.length > 256) {
         return res.status(400).json({ error: 'Invalid faculty access key' })
       }
-      let matchedDepartment = null
-      for (const [environmentVariable, configuredDepartment] of Object.entries(FACULTY_ACCESS_KEYS)) {
-        const configuredKey = process.env[environmentVariable]
-        if (!configuredKey || configuredDepartment !== department) continue
-        const candidateHash = crypto.createHash('sha256').update(requestedAccessKey).digest()
-        const configuredHash = crypto.createHash('sha256').update(configuredKey).digest()
-        if (crypto.timingSafeEqual(candidateHash, configuredHash)) {
-          matchedDepartment = configuredDepartment
-          break
-        }
+      const keyMatch = matchFacultyAccessKey(requestedAccessKey, department)
+      if (keyMatch.status === 'unconfigured' || keyMatch.status === 'misconfigured') {
+        return res.status(503).json({ error: 'Faculty access keys are not configured correctly' })
       }
-      if (!matchedDepartment) {
+      if (keyMatch.status !== 'matched') {
         return res.status(403).json({ error: 'This faculty access key is invalid or belongs to another department' })
       }
       accessKey = requestedAccessKey
+      const keyHash = crypto.createHash('sha256').update(accessKey).digest('hex')
+      if (await FacultyAccessKeyUse.exists({ organizationId: req.user.organizationId, keyHash })) {
+        return res.status(409).json({ error: 'This faculty access key has already been used' })
+      }
     }
     const keyHash = crypto.createHash('sha256').update(accessKey).digest('hex')
     const keyAlreadyAssigned = await FacultyInvite.exists({

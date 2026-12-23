@@ -2004,7 +2004,7 @@ function AuthModal({ onClose, onAuthenticated, required = false }) {
             confirmPassword,
             role: portal,
             ...(portal === 'faculty' ? { facultyId, department: branch, accessKey } : {}),
-            ...(portal === 'department' ? { department: branch, accessKey } : {}),
+            ...(portal === 'department' ? { facultyId, department: branch, accessKey } : {}),
             ...(portal === 'admin' ? { accessKey } : {}),
           }
           : mode === 'forgot'
@@ -2097,7 +2097,7 @@ function AuthModal({ onClose, onAuthenticated, required = false }) {
               {departments.map(item => <option value={item.name} key={item.name}>{item.name}</option>)}
             </select>
           </label>}
-          {(mode === 'register' && portal !== 'department' || mode === 'login' && ['faculty', 'admin'].includes(portal)) && <label>{mode === 'register' && portal === 'admin' ? 'Administrator name' : 'Full name'}<input autoComplete="name" value={name} maxLength="100" onChange={event => setName(event.target.value)} required placeholder="Enter your registered full name" /></label>}
+          {(mode === 'register' || mode === 'login' && ['faculty', 'admin'].includes(portal)) && portal !== 'student' && <label>{portal === 'admin' ? 'Administrator name' : 'Full name'}<input autoComplete="name" value={name} maxLength="100" onChange={event => setName(event.target.value)} required placeholder="Enter your registered full name" /></label>}
           {mode !== 'reset' && <label>{mode === 'register' && portal === 'department' ? 'Official email' : 'Email address'}<input type="email" autoComplete={mode === 'login' ? 'username' : 'email'} value={email} maxLength="254" onChange={event => setEmail(event.target.value)} required placeholder="name@college.edu" /></label>}
           {mode === 'register' && portal === 'faculty' && <>
             <label>Faculty ID / Employee ID<input value={facultyId} maxLength="50" onChange={event => setFacultyId(event.target.value)} required placeholder="Enter your faculty or employee ID" /></label>
@@ -2109,6 +2109,7 @@ function AuthModal({ onClose, onAuthenticated, required = false }) {
             <label>Department name<select value={branch} onChange={event => setBranch(event.target.value)} required>
               {departments.map(item => <option value={item.name} key={item.name}>{item.name}</option>)}
             </select></label>
+            <label>HOD / Department ID<input value={facultyId} maxLength="50" onChange={event => setFacultyId(event.target.value)} required placeholder="Enter the department account ID" /></label>
           </>}
           {mode === 'register' && ['faculty', 'department', 'admin'].includes(portal) && <label>{portal === 'faculty' ? 'Faculty access key' : portal === 'department' ? 'Department access key' : 'Administrator access key'}<input type="password" autoComplete="off" value={accessKey} maxLength="256" onChange={event => setAccessKey(event.target.value)} required /></label>}
           {['login', 'register', 'reset'].includes(mode) && <label className="auth-password-label">{mode === 'reset' ? 'New password' : 'Password'}
