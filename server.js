@@ -20,6 +20,7 @@ const mongoUri = process.env.MONGODB_URI || 'mongodb://127.0.0.1:27017/campusmin
 const departmentResponseIntervalHours = Number(process.env.DEPARTMENT_RESPONSE_INTERVAL_HOURS || 24)
 const departmentEscalationIntervalHours = Number(process.env.DEPARTMENT_ESCALATION_INTERVAL_HOURS || 48)
 const retryIntervalMs = 30 * 1000
+const isAdminSetupCommand = process.argv.includes('--setup-admin')
 
 for (const [name, value] of [
   ['DEPARTMENT_RESPONSE_INTERVAL_HOURS', departmentResponseIntervalHours],
@@ -166,6 +167,34 @@ const Complaint = mongoose.models.CampusComplaint || mongoose.model('CampusCompl
 const AgentExecution = mongoose.models.AgentExecution || mongoose.model('AgentExecution', agentExecutionSchema)
 const Notification = mongoose.models.CampusNotification || mongoose.model('CampusNotification', notificationSchema)
 
+async function setupInitialAdmin() {
+  const name = typeof process.env.ADMIN_SETUP_NAME === 'string' ? process.env.ADMIN_SETUP_NAME.trim() : ''
+  const email = typeof process.env.ADMIN_SETUP_EMAIL === 'string' ? process.env.ADMIN_SETUP_EMAIL.trim().toLowerCase() : ''
+  const password = typeof process.env.ADMIN_SETUP_PASSWORD === 'string' ? process.env.ADMIN_SETUP_PASSWORD : ''
+  if (!name || name.length > 100) throw new Error('Provide an administrator name (up to 100 characters).')
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || email.length > 254) throw new Error('Provide a valid administrator email address.')
+  if (password.length < 8 || password.length > 72 || Buffer.byteLength(password, 'utf8') > 72
+    || !/[a-z]/.test(password)
+    || !/[A-Z]/.test(password)
+    || !/\d/.test(password)
+    || !/[^A-Za-z0-9]/.test(password)) {
+    throw new Error('Password must be 8–72 characters and include uppercase, lowercase, a number, and a symbol.')
+  }
+
+  await mongoose.connect(mongoUri, { serverSelectionTimeoutMS: 10000 })
+  if (await User.exists({ role: 'admin' })) {
+    throw new Error('An administrator already exists. Initial setup is one-time only.')
+  }
+  await User.create({
+    name,
+    email,
+    passwordHash: await bcrypt.hash(password, 10),
+    role: 'admin',
+    organizationId: 'north-campus',
+    isActive: true,
+  })
+}
+
 let firebaseMessaging
 let firebaseAdminReady = false
 if (process.env.FIREBASE_SERVICE_ACCOUNT_JSON) {
@@ -202,9 +231,9 @@ async function connectMongo() {
 
 mongoose.connection.on('disconnected', () => {
   console.error('MongoDB disconnected; reconnecting.')
-  void connectMongo()
+  if (!isAdminSetupCommand) void connectMongo()
 })
-void connectMongo()
+if (!isAdminSetupCommand) void connectMongo()
 
 const DEPARTMENTS = ['CSE', 'CSE (AI & ML)', 'ECE', 'EEE', 'Data Science']
 const CATEGORIES = [
@@ -2218,4 +2247,14 @@ app.use((error, req, res, next) => {
   res.status(error.status || 500).json({ error: error.message || 'Internal server error' })
 })
 
-app.listen(port, '0.0.0.0', () => console.log(`CampusMind server running at http://localhost:${port}`))
+if (isAdminSetupCommand) {
+  setupInitialAdmin()
+    .then(() => console.log('Initial administrator created. Sign in through the Administrator portal.'))
+    .catch(error => {
+      console.error(`Admin setup failed: ${error.message}`)
+      process.exitCode = 1
+    })
+    .finally(() => mongoose.disconnect())
+} else {
+  app.listen(port, '0.0.0.0', () => console.log(`CampusMind server running at http://localhost:${port}`))
+}

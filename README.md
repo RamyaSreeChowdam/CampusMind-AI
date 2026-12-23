@@ -31,6 +31,24 @@ CampusMind AI addresses these challenges through AI-driven automation and multi-
 Students can register themselves. Faculty, department, and administrator accounts can be provisioned by an authorized administrator from the in-app user management page; public registration still rejects privileged roles. Disabling accounts preserves existing complaint records.
 The administrator dashboard summarizes students, faculty, HODs, and all five departments. HOD and Faculty accounts require a department assignment, and HOD complaint, map, and analytics data is restricted to that department.
 The sign-in screen provides Student, Faculty, Department / HOD, and Administrator portals. Students sign in with email and password; staff and administrators also enter their registered full name. Faculty and Department / HOD users select their branch, which the server checks against the account. Student registration requires a confirmed password of 8–72 characters with uppercase, lowercase, a number, and a symbol. HOD access uses a department account assigned to the relevant department.
+
+### First administrator setup on Render
+
+Public registration cannot create administrator or staff accounts. To create the first administrator, use a trusted local PowerShell terminal and the one-time setup command. In the Render Dashboard, open the service's **Environment** settings and copy `MONGODB_URI` without sharing or committing it. From the project directory, enter:
+
+```powershell
+$env:MONGODB_URI = Read-Host "Render MONGODB_URI"
+$env:ADMIN_SETUP_NAME = Read-Host "Administrator full name"
+$env:ADMIN_SETUP_EMAIL = Read-Host "Administrator email"
+$securePassword = Read-Host "Administrator password" -AsSecureString
+$env:ADMIN_SETUP_PASSWORD = [System.Net.NetworkCredential]::new("", $securePassword).Password
+npm run admin:setup
+Remove-Item Env:ADMIN_SETUP_NAME, Env:ADMIN_SETUP_EMAIL, Env:ADMIN_SETUP_PASSWORD, Env:MONGODB_URI
+$securePassword.Dispose()
+```
+
+The password prompt is hidden. Choose a password of 8–72 characters with uppercase and lowercase letters, a number, and a symbol. The command hashes the password and inserts the account into the existing MongoDB user collection; it refuses to run if an administrator already exists. It does not start the web server or expose an administrator registration endpoint. After successful setup, open the deployed app, select **Administrator**, and sign in with that name, email, and password. Then create HOD and Faculty accounts in **Manage users**. If setup fails, correct the inputs and rerun it; remove the temporary environment variables when finished.
+
 Password recovery uses a one-time, 30-minute reset link sent through the existing Resend integration. Configure `RESEND_API_KEY` and a verified sender in `EMAIL_FROM`; Render supplies `RENDER_EXTERNAL_URL` automatically, while other deployments should set an HTTPS `PUBLIC_APP_URL`. Recovery is deliberately unavailable when email delivery is not configured.
 
 ## 💡 Key Features
