@@ -2057,8 +2057,13 @@ function AuthModal({ onClose, onAuthenticated, required = false }) {
           <h1>Report. Track.<br/>Resolve.</h1>
           <span>One connected workspace for students, faculty, and departments.</span>
         </div>
-        <div className="auth-campus-grid">
-          {campusHighlights.slice(0, 4).map(item => <img key={item.title} src={item.image} alt={item.title}/>)}
+        <div className="auth-campus-gallery" aria-label="Campus highlights">
+          {campusHighlights.slice(0, 4).map((item, index) => (
+            <figure className={`auth-campus-photo${index === 0 ? ' auth-campus-photo-featured' : ''}`} key={item.title}>
+              <img src={item.image} alt={item.title}/>
+              <figcaption>{item.title}</figcaption>
+            </figure>
+          ))}
         </div>
       </aside>
       <main className="auth-main">
