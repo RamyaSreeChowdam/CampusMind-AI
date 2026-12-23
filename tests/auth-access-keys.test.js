@@ -6,6 +6,7 @@ import {
   DEPARTMENTS,
   matchFacultyAccessKey,
   matchesAccessKey,
+  matchesDepartmentId,
   validateDepartmentAccessKey,
 } from '../auth-access-keys.js'
 
@@ -74,4 +75,11 @@ test('missing and duplicate department configuration fails closed', () => {
     DEPARTMENT_ACCESS_KEY_CSE: 'same',
     DEPARTMENT_ACCESS_KEY_ECE: 'same',
   }).status, 'misconfigured')
+})
+
+test('department ID comparison is required, case-insensitive, and bounded', () => {
+  assert.equal(matchesDepartmentId('ece01', 'ECE01'), true)
+  assert.equal(matchesDepartmentId('', 'ECE01'), false)
+  assert.equal(matchesDepartmentId('ECE02', 'ECE01'), false)
+  assert.equal(matchesDepartmentId('A'.repeat(51), 'A'.repeat(51)), false)
 })

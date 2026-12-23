@@ -1958,6 +1958,7 @@ function AuthModal({ onClose, onAuthenticated, required = false }) {
   const [name, setName] = useState('')
   const [email, setEmail] = useState('')
   const [facultyId, setFacultyId] = useState('')
+  const [departmentId, setDepartmentId] = useState('')
   const [accessKey, setAccessKey] = useState('')
   const [password, setPassword] = useState('')
   const [confirmPassword, setConfirmPassword] = useState('')
@@ -1995,7 +1996,14 @@ function AuthModal({ onClose, onAuthenticated, required = false }) {
             ? '/api/auth/forgot-password'
             : '/api/auth/reset-password'
       const body = mode === 'login'
-        ? { ...(portal !== 'student' ? { name } : {}), email, password, portal, ...(portal === 'faculty' || portal === 'department' ? { department: branch } : {}) }
+        ? {
+          ...(portal === 'faculty' || portal === 'admin' ? { name } : {}),
+          email,
+          password,
+          portal,
+          ...(portal === 'faculty' || portal === 'department' ? { department: branch } : {}),
+          ...(portal === 'department' ? { departmentId } : {}),
+        }
         : mode === 'register'
           ? {
             name,
@@ -2089,7 +2097,7 @@ function AuthModal({ onClose, onAuthenticated, required = false }) {
           {mode === 'register' && portal === 'faculty' && <p className="auth-registration-notice" role="note">Faculty access keys are issued individually by an administrator and can only be used for the assigned email, ID, and department.</p>}
           {mode === 'login' && <div className="role-picker" role="group" aria-label="Choose your login portal">
             {[['student', 'Student'], ['faculty', 'Faculty'], ['department', 'Department / HOD'], ['admin', 'Administrator']].map(([value, label]) => (
-              <button key={value} type="button" className={portal === value ? 'selected' : ''} aria-pressed={portal === value} onClick={() => { setPortal(value); setError('') }}>{label}</button>
+              <button key={value} type="button" className={portal === value ? 'selected' : ''} aria-pressed={portal === value} onClick={() => { setPortal(value); setDepartmentId(''); setError('') }}>{label}</button>
             ))}
           </div>}
           {mode === 'login' && ['faculty', 'department'].includes(portal) && <label>Branch
@@ -2097,6 +2105,7 @@ function AuthModal({ onClose, onAuthenticated, required = false }) {
               {departments.map(item => <option value={item.name} key={item.name}>{item.name}</option>)}
             </select>
           </label>}
+          {mode === 'login' && portal === 'department' && <label>Department ID<input value={departmentId} maxLength="50" onChange={event => setDepartmentId(event.target.value)} required placeholder="Enter your registered department ID" /></label>}
           {(mode === 'register' || mode === 'login' && ['faculty', 'admin'].includes(portal)) && portal !== 'student' && <label>{portal === 'admin' ? 'Administrator name' : 'Full name'}<input autoComplete="name" value={name} maxLength="100" onChange={event => setName(event.target.value)} required placeholder="Enter your registered full name" /></label>}
           {mode !== 'reset' && <label>{mode === 'register' && portal === 'department' ? 'Official email' : 'Email address'}<input type="email" autoComplete={mode === 'login' ? 'username' : 'email'} value={email} maxLength="254" onChange={event => setEmail(event.target.value)} required placeholder="name@college.edu" /></label>}
           {mode === 'register' && portal === 'faculty' && <>

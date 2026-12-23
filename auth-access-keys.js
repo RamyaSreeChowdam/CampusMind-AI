@@ -34,6 +34,14 @@ export function matchesAccessKey(candidate, expected) {
   return Boolean(expected) && keysEqual(candidate, expected)
 }
 
+export function matchesDepartmentId(candidate, expected) {
+  if (typeof candidate !== 'string' || typeof expected !== 'string') return false
+  const normalizedCandidate = candidate.trim().toUpperCase()
+  return normalizedCandidate.length > 0
+    && normalizedCandidate.length <= 50
+    && normalizedCandidate === expected.trim().toUpperCase()
+}
+
 export function validateDepartmentAccessKey(candidate, department, env = process.env) {
   const environmentVariable = DEPARTMENT_ACCESS_KEY_ENV[department]
   if (!environmentVariable) return { status: 'invalid' }

@@ -14,6 +14,7 @@ import {
   DEPARTMENTS,
   matchFacultyAccessKey,
   matchesAccessKey,
+  matchesDepartmentId,
   validateDepartmentAccessKey,
 } from './auth-access-keys.js'
 
@@ -1021,6 +1022,7 @@ app.post('/api/auth/login', async (req, res, next) => {
     const portalRoles = { student: 'student', faculty: 'faculty', department: 'department', admin: 'admin' }
     const portalLabels = { student: 'student', faculty: 'faculty', department: 'Department / HOD', admin: 'administrator' }
     const loginName = typeof req.body.name === 'string' ? req.body.name.trim().replace(/\s+/g, ' ') : ''
+    const departmentId = typeof req.body.departmentId === 'string' ? req.body.departmentId : ''
     if (req.body.portal !== undefined && !Object.prototype.hasOwnProperty.call(portalRoles, req.body.portal)) {
       return res.status(400).json({ error: 'Select a valid login portal' })
     }
@@ -1029,6 +1031,9 @@ app.post('/api/auth/login', async (req, res, next) => {
     }
     if (['faculty', 'department'].includes(req.body.portal) && !DEPARTMENTS.includes(req.body.department)) {
       return res.status(400).json({ error: 'Select a valid branch' })
+    }
+    if (req.body.portal === 'department' && (!departmentId.trim() || departmentId.trim().length > 50)) {
+      return res.status(400).json({ error: 'Enter a valid Department ID' })
     }
     const user = await User.findOne({ email: String(req.body.email || '').toLowerCase().trim() })
     if (!user || user.isActive === false || !(await bcrypt.compare(req.body.password || '', user.passwordHash))) {
@@ -1039,6 +1044,9 @@ app.post('/api/auth/login', async (req, res, next) => {
     }
     if (req.body.portal && user.role !== portalRoles[req.body.portal]) {
       return res.status(403).json({ error: `This account uses the ${portalLabels[user.role] || 'campus'} portal. Select it to sign in.` })
+    }
+    if (user.role === 'department' && !matchesDepartmentId(departmentId, user.staffId || '')) {
+      return res.status(401).json({ error: 'Incorrect Department ID, email, or password' })
     }
     if (['faculty', 'department'].includes(req.body.portal) && user.department !== req.body.department) {
       return res.status(403).json({ error: 'This account is not assigned to the selected branch. Contact your administrator.' })
