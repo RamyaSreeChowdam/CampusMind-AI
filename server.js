@@ -103,7 +103,7 @@ const registrationAccessKeySchema = new Schema({
   keyId: { type: String, required: true },
   keyHash: { type: String, required: true, select: false },
   role: { type: String, required: true, enum: ['admin', 'faculty', 'department'] },
-  department: { type: String, required: true },
+  department: { type: String, required() { return this.role !== 'admin' }, default: '' },
   organizationId: { type: String, required: true, index: true },
   active: { type: Boolean, default: true },
   oneTime: { type: Boolean, default: false },

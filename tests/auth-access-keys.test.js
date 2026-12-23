@@ -4,6 +4,7 @@ import {
   ADMIN_ACCESS_KEY_ENV,
   DEPARTMENT_ACCESS_KEY_ENV,
   DEPARTMENTS,
+  configuredAccessKeys,
   matchFacultyAccessKey,
   matchesAccessKey,
   matchesDepartmentId,
@@ -29,6 +30,9 @@ const facultyKeys = {
 
 test('administrator key uses its own configured variable', () => {
   const env = { [ADMIN_ACCESS_KEY_ENV]: 'test-admin-key', ...departmentKeys, ...facultyKeys }
+  const adminKey = configuredAccessKeys(env).find(key => key.role === 'admin')
+  assert.equal(adminKey.keyId, ADMIN_ACCESS_KEY_ENV)
+  assert.equal(adminKey.department, '')
   assert.equal(matchesAccessKey('test-admin-key', env[ADMIN_ACCESS_KEY_ENV]), true)
   assert.equal(matchesAccessKey(departmentKeys.DEPARTMENT_ACCESS_KEY_CSE, env[ADMIN_ACCESS_KEY_ENV]), false)
 })
