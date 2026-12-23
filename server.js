@@ -771,6 +771,28 @@ function requireAccessKey(candidate, environmentVariable, res) {
   return true
 }
 
+function requireDepartmentAccessKey(candidate, department, res) {
+  const environmentVariable = DEPARTMENT_ACCESS_KEY_ENV[department]
+  const expected = process.env[environmentVariable]
+  if (!expected || expected.length < 32) {
+    res.status(503).json({
+      error: `${environmentVariable} must be configured with a random value of at least 32 characters`,
+    })
+    return false
+  }
+  const duplicateDepartment = Object.entries(DEPARTMENT_ACCESS_KEY_ENV)
+    .find(([otherDepartment, otherEnvironmentVariable]) => (
+      otherDepartment !== department && process.env[otherEnvironmentVariable] === expected
+    ))
+  if (duplicateDepartment) {
+    res.status(503).json({
+      error: 'Department registration keys must be unique. Configure a different key for each department.',
+    })
+    return false
+  }
+  return requireAccessKey(candidate, environmentVariable, res)
+}
+
 app.post('/api/auth/register', async (req, res, next) => {
   if (!allowAuthAttempt(req, res, 'register')) return
   try {
@@ -808,7 +830,7 @@ app.post('/api/auth/register', async (req, res, next) => {
       return res.status(400).json({ error: 'Password must be 8–72 characters with an uppercase letter, lowercase letter, number, and symbol' })
     }
     if (role === 'admin' && !requireAccessKey(accessKey, ADMIN_ACCESS_KEY_ENV, res)) return
-    if (role === 'department' && !requireAccessKey(accessKey, DEPARTMENT_ACCESS_KEY_ENV[department], res)) return
+    if (role === 'department' && !requireDepartmentAccessKey(accessKey, department, res)) return
 
     let registrationName = submittedName
     let facultyInviteId
