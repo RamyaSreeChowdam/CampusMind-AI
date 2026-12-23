@@ -25,6 +25,16 @@ services:
         sync: false
       - key: DEPARTMENT_ACCESS_KEY_DATA_SCIENCE
         sync: false
+      - key: FACULTY_ACCESS_KEY_CSE01
+        sync: false
+      - key: FACULTY_ACCESS_KEY_CSE02
+        sync: false
+      - key: FACULTY_ACCESS_KEY_ECE01
+        sync: false
+      - key: FACULTY_ACCESS_KEY_EEE01
+        sync: false
+      - key: FACULTY_ACCESS_KEY_DS01
+        sync: false
       - key: DEPARTMENT_RESPONSE_INTERVAL_HOURS
         value: "24"
       - key: DEPARTMENT_ESCALATION_INTERVAL_HOURS

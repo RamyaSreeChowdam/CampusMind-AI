@@ -267,6 +267,13 @@ const DEPARTMENT_ACCESS_KEY_ENV = {
   'Data Science': 'DEPARTMENT_ACCESS_KEY_DATA_SCIENCE',
 }
 const ADMIN_ACCESS_KEY_ENV = 'ADMIN_MASTER_ACCESS_KEY'
+const FACULTY_ACCESS_KEYS = {
+  FACULTY_ACCESS_KEY_CSE01: 'CSE',
+  FACULTY_ACCESS_KEY_CSE02: 'CSE',
+  FACULTY_ACCESS_KEY_ECE01: 'ECE',
+  FACULTY_ACCESS_KEY_EEE01: 'EEE',
+  FACULTY_ACCESS_KEY_DS01: 'Data Science',
+}
 const CATEGORIES = [
   'Electrical issues',
   'Water supply',
@@ -749,7 +756,7 @@ function allowAuthAttempt(req, res, action) {
 
 function requireAccessKey(candidate, environmentVariable, res) {
   const expected = process.env[environmentVariable]
-  if (!expected || expected.length < 32) {
+  if (!expected) {
     res.status(503).json({ error: 'Secure registration is not configured for this role' })
     return false
   }
@@ -1056,6 +1063,32 @@ app.get('/api/admin/users', auth, requireRole('admin'), async (req, res, next) =
   }
 })
 
+app.get('/api/admin/faculty-invites', auth, requireRole('admin'), async (req, res, next) => {
+  try {
+    await FacultyInvite.deleteMany({
+      organizationId: req.user.organizationId,
+      expiresAt: { $lte: new Date() },
+    })
+    const invites = await FacultyInvite.find({ organizationId: req.user.organizationId })
+      .select('_id name email staffId department expiresAt')
+      .sort({ createdAt: -1 })
+      .lean()
+    res.set('Cache-Control', 'no-store, private')
+    res.json({
+      invites: invites.map(invite => ({
+        id: String(invite._id),
+        name: invite.name,
+        email: invite.email,
+        staffId: invite.staffId,
+        department: invite.department,
+        expiresAt: invite.expiresAt,
+      })),
+    })
+  } catch (error) {
+    next(error)
+  }
+})
+
 app.post('/api/admin/faculty-invites', auth, requireRole('admin'), async (req, res, next) => {
   if (!allowAuthAttempt(req, res, 'faculty-invite')) return
   try {
@@ -1063,6 +1096,7 @@ app.post('/api/admin/faculty-invites', auth, requireRole('admin'), async (req, r
     const email = typeof req.body.email === 'string' ? req.body.email.trim().toLowerCase() : ''
     const staffId = typeof req.body.staffId === 'string' ? req.body.staffId.trim().toUpperCase() : ''
     const department = typeof req.body.department === 'string' ? req.body.department.trim() : ''
+    const requestedAccessKey = typeof req.body.accessKey === 'string' ? req.body.accessKey.trim() : ''
     if (!name || name.length > 100 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || email.length > 254) {
       return res.status(400).json({ error: 'Enter a name and a valid email address' })
     }
@@ -1083,9 +1117,37 @@ app.post('/api/admin/faculty-invites', auth, requireRole('admin'), async (req, r
       organizationId: req.user.organizationId,
       $or: [{ email }, { staffId }],
     })
-    const accessKey = crypto.randomBytes(32).toString('hex')
+    let accessKey = crypto.randomBytes(32).toString('hex')
+    if (requestedAccessKey) {
+      if (requestedAccessKey.length > 256) {
+        return res.status(400).json({ error: 'Invalid faculty access key' })
+      }
+      let matchedDepartment = null
+      for (const [environmentVariable, configuredDepartment] of Object.entries(FACULTY_ACCESS_KEYS)) {
+        const configuredKey = process.env[environmentVariable]
+        if (!configuredKey || configuredDepartment !== department) continue
+        const candidateHash = crypto.createHash('sha256').update(requestedAccessKey).digest()
+        const configuredHash = crypto.createHash('sha256').update(configuredKey).digest()
+        if (crypto.timingSafeEqual(candidateHash, configuredHash)) {
+          matchedDepartment = configuredDepartment
+          break
+        }
+      }
+      if (!matchedDepartment) {
+        return res.status(403).json({ error: 'This faculty access key is invalid or belongs to another department' })
+      }
+      accessKey = requestedAccessKey
+    }
+    const keyHash = crypto.createHash('sha256').update(accessKey).digest('hex')
+    const keyAlreadyAssigned = await FacultyInvite.exists({
+      organizationId: req.user.organizationId,
+      keyHash,
+    })
+    if (keyAlreadyAssigned) {
+      return res.status(409).json({ error: 'This faculty access key is already assigned to another invitation' })
+    }
     const invite = await FacultyInvite.create({
-      keyHash: crypto.createHash('sha256').update(accessKey).digest('hex'),
+      keyHash,
       name,
       nameKey: name.replace(/\s+/g, ' ').toLocaleLowerCase(),
       email,
@@ -1111,6 +1173,23 @@ app.post('/api/admin/faculty-invites', auth, requireRole('admin'), async (req, r
     if (error.code === 11000) {
       return res.status(409).json({ error: 'A pending faculty registration already exists for this email or ID' })
     }
+    next(error)
+  }
+})
+
+app.delete('/api/admin/faculty-invites/:id', auth, requireRole('admin'), async (req, res, next) => {
+  try {
+    if (!mongoose.Types.ObjectId.isValid(req.params.id)) {
+      return res.status(400).json({ error: 'Invalid faculty invitation ID' })
+    }
+    const invite = await FacultyInvite.findOneAndDelete({
+      _id: req.params.id,
+      organizationId: req.user.organizationId,
+    })
+    if (!invite) return res.status(404).json({ error: 'Faculty invitation not found' })
+    res.set('Cache-Control', 'no-store, private')
+    res.json({ revoked: true })
+  } catch (error) {
     next(error)
   }
 })

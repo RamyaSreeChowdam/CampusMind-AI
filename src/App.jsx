@@ -1392,8 +1392,9 @@ function AdminUserManagement({ user: currentUser }) {
   const [summary, setSummary] = useState(null)
   const [edits, setEdits] = useState({})
   const [form, setForm] = useState({ name: '', email: '', password: '', role: 'department', staffId: '', department: departments[0].name })
-  const [inviteForm, setInviteForm] = useState({ name: '', email: '', staffId: '', department: departments[0].name })
+  const [inviteForm, setInviteForm] = useState({ name: '', email: '', staffId: '', department: departments[0].name, accessKey: '' })
   const [facultyInvite, setFacultyInvite] = useState(null)
+  const [pendingInvites, setPendingInvites] = useState([])
   const [userSearch, setUserSearch] = useState('')
   const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState(false)
@@ -1403,12 +1404,14 @@ function AdminUserManagement({ user: currentUser }) {
   const [notice, setNotice] = useState('')
 
   async function reloadUsers() {
-    const [data, dashboard] = await Promise.all([
+    const [data, dashboard, inviteData] = await Promise.all([
       api('/api/admin/users'),
       api('/api/admin/summary'),
+      api('/api/admin/faculty-invites'),
     ])
     setUsers(data.users)
     setSummary(dashboard)
+    setPendingInvites(inviteData.invites)
     setEdits(Object.fromEntries(data.users.map(user => [user.id, {
       name: user.name,
       role: user.role,
@@ -1478,12 +1481,25 @@ function AdminUserManagement({ user: currentUser }) {
         body: JSON.stringify(inviteForm),
       })
       setFacultyInvite(data.invite)
-      setInviteForm({ name: '', email: '', staffId: '', department: departments[0].name })
+      setInviteForm({ name: '', email: '', staffId: '', department: departments[0].name, accessKey: '' })
+      await reloadUsers()
       setNotice('Faculty access key created. Share it with the faculty member privately; it is displayed only once.')
     } catch (inviteError) {
       setError(inviteError.message)
     } finally {
       setIssuingInvite(false)
+    }
+  }
+
+  async function revokeFacultyInvite(inviteId) {
+    setError('')
+    setNotice('')
+    try {
+      await api(`/api/admin/faculty-invites/${inviteId}`, { method: 'DELETE' })
+      await reloadUsers()
+      setNotice('Faculty access key revoked.')
+    } catch (revokeError) {
+      setError(revokeError.message)
     }
   }
 
@@ -1567,12 +1583,20 @@ function AdminUserManagement({ user: currentUser }) {
           <label>Department<select value={inviteForm.department} onChange={event => setInviteForm(current => ({ ...current, department: event.target.value }))}>
             {departments.map(item => <option value={item.name} key={item.name}>{item.name}</option>)}
           </select></label>
+          <label>Predefined faculty key (optional)<input value={inviteForm.accessKey} maxLength="256" autoComplete="off" placeholder="Leave blank to generate an individual key" onChange={event => setInviteForm(current => ({ ...current, accessKey: event.target.value }))} /></label>
           <button type="submit" className="primary-button" disabled={issuingInvite}>{issuingInvite ? 'Generating…' : 'Generate one-time key'}</button>
         </form>
         {facultyInvite && <div className="admin-invite-result" role="status">
           <p>Copy this key now. It cannot be retrieved later and expires {new Date(facultyInvite.expiresAt).toLocaleString()}.</p>
           <input aria-label="One-time faculty access key" readOnly value={facultyInvite.accessKey} onFocus={event => event.currentTarget.select()} />
           <button type="button" className="compact-button" onClick={() => setFacultyInvite(null)}>Dismiss key</button>
+        </div>}
+        {pendingInvites.length > 0 && <div className="admin-invite-list">
+          <h3>Pending faculty keys</h3>
+          {pendingInvites.map(invite => <div className="admin-invite-row" key={invite.id}>
+            <div><strong>{invite.name}</strong><small>{invite.email} · {invite.staffId} · {invite.department}</small></div>
+            <button type="button" className="compact-button" onClick={() => revokeFacultyInvite(invite.id)}>Revoke key</button>
+          </div>)}
         </div>}
       </div>
       <div className="card admin-user-list">
