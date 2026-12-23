@@ -294,6 +294,8 @@ function App() {
   }
 
   function logout() {
+    api('/api/auth/logout', { method: 'POST' })
+      .catch(error => setServerMessage(error.message))
     localStorage.removeItem('campusmind_token')
     localStorage.removeItem('campusmind_user')
     setUser(null)
@@ -1401,10 +1403,13 @@ function AdminUserManagement({ user: currentUser }) {
   const [users, setUsers] = useState([])
   const [summary, setSummary] = useState(null)
   const [edits, setEdits] = useState({})
-  const [form, setForm] = useState({ name: '', email: '', password: '', role: 'department', staffId: '', department: departments[0].name })
+  const [form, setForm] = useState({ name: '', email: '', password: '', role: 'department', staffId: '', rollNumber: '', department: departments[0].name })
   const [inviteForm, setInviteForm] = useState({ name: '', email: '', staffId: '', department: departments[0].name, accessKey: '' })
   const [facultyInvite, setFacultyInvite] = useState(null)
   const [pendingInvites, setPendingInvites] = useState([])
+  const [accessKeys, setAccessKeys] = useState([])
+  const [newFacultyKeyDepartment, setNewFacultyKeyDepartment] = useState(departments[0].name)
+  const [generatedAccessKey, setGeneratedAccessKey] = useState(null)
   const [userSearch, setUserSearch] = useState('')
   const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState(false)
@@ -1414,18 +1419,21 @@ function AdminUserManagement({ user: currentUser }) {
   const [notice, setNotice] = useState('')
 
   async function reloadUsers() {
-    const [data, dashboard, inviteData] = await Promise.all([
+    const [data, dashboard, inviteData, accessKeyData] = await Promise.all([
       api('/api/admin/users'),
       api('/api/admin/summary'),
       api('/api/admin/faculty-invites'),
+      api('/api/admin/access-keys'),
     ])
     setUsers(data.users)
     setSummary(dashboard)
     setPendingInvites(inviteData.invites)
+    setAccessKeys(accessKeyData.keys)
     setEdits(Object.fromEntries(data.users.map(user => [user.id, {
       name: user.name,
       role: user.role,
       staffId: user.staffId || '',
+      rollNumber: user.rollNumber || '',
       department: user.department || '',
       isActive: user.isActive !== false,
     }])))
@@ -1445,7 +1453,7 @@ function AdminUserManagement({ user: currentUser }) {
       [userId]: {
         ...current[userId],
         [key]: value,
-        ...(key === 'role' && !['department', 'faculty'].includes(value) ? { department: '' } : {}),
+        ...(key === 'role' && !['department', 'faculty', 'student'].includes(value) ? { department: '' } : {}),
       },
     }))
   }
@@ -1465,10 +1473,11 @@ function AdminUserManagement({ user: currentUser }) {
           password: form.password,
           role: form.role,
           staffId: ['department', 'faculty'].includes(form.role) ? form.staffId : '',
-          department: ['department', 'faculty'].includes(form.role) ? form.department : '',
+          rollNumber: form.role === 'student' ? form.rollNumber : '',
+          department: ['department', 'faculty', 'student'].includes(form.role) ? form.department : '',
         }),
       })
-      setForm({ name: '', email: '', password: '', role: 'department', staffId: '', department: departments[0].name })
+      setForm({ name: '', email: '', password: '', role: 'department', staffId: '', rollNumber: '', department: departments[0].name })
       await reloadUsers()
       setNotice('Account created. Share the temporary password with the user securely.')
     } catch (createError) {
@@ -1513,6 +1522,55 @@ function AdminUserManagement({ user: currentUser }) {
     }
   }
 
+  async function createFacultyAccessKey(event) {
+    event.preventDefault()
+    setError('')
+    setNotice('')
+    setGeneratedAccessKey(null)
+    try {
+      const data = await api('/api/admin/access-keys/faculty', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ department: newFacultyKeyDepartment }),
+      })
+      setGeneratedAccessKey(data.key)
+      await reloadUsers()
+      setNotice('One-time faculty access key generated. Copy it now; the key is not stored in plaintext.')
+    } catch (keyError) {
+      setError(keyError.message)
+    }
+  }
+
+  async function rotateAccessKey(key) {
+    setError('')
+    setNotice('')
+    setGeneratedAccessKey(null)
+    try {
+      const data = await api(`/api/admin/access-keys/${encodeURIComponent(key.id)}/rotate`, { method: 'POST' })
+      setGeneratedAccessKey(data.key)
+      await reloadUsers()
+      setNotice('Access key rotated. Copy the new key now; the previous key no longer works.')
+    } catch (keyError) {
+      setError(keyError.message)
+    }
+  }
+
+  async function setAccessKeyActive(key, active) {
+    setError('')
+    setNotice('')
+    try {
+      await api(`/api/admin/access-keys/${encodeURIComponent(key.id)}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ active }),
+      })
+      await reloadUsers()
+      setNotice(`Access key ${active ? 'activated' : 'disabled'}.`)
+    } catch (keyError) {
+      setError(keyError.message)
+    }
+  }
+
   async function saveUser(user) {
     const edit = edits[user.id]
     if (!edit) return
@@ -1537,7 +1595,7 @@ function AdminUserManagement({ user: currentUser }) {
   const normalizedUserSearch = userSearch.trim().toLocaleLowerCase()
   const filteredUsers = users.filter(user => {
     const edit = edits[user.id]
-    return `${edit?.name || user.name} ${user.email} ${edit?.role || user.role} ${edit?.staffId || user.staffId || ''} ${edit?.department || user.department || ''}`
+    return `${edit?.name || user.name} ${user.email} ${edit?.role || user.role} ${edit?.staffId || user.staffId || ''} ${edit?.rollNumber || user.rollNumber || ''} ${edit?.department || user.department || ''}`
       .toLocaleLowerCase()
       .includes(normalizedUserSearch)
   })
@@ -1578,11 +1636,36 @@ function AdminUserManagement({ user: currentUser }) {
             <option value="department">HOD / Department</option><option value="faculty">Faculty</option><option value="student">Student</option><option value="admin">Administrator</option>
           </select></label>
           {['department', 'faculty'].includes(form.role) && <label>{form.role === 'faculty' ? 'Faculty ID / Employee ID' : 'HOD / Department ID'}<input value={form.staffId} maxLength="50" required onChange={event => setForm(current => ({ ...current, staffId: event.target.value }))} /></label>}
-          {['department', 'faculty'].includes(form.role) && <label>Department<select value={form.department} onChange={event => setForm(current => ({ ...current, department: event.target.value }))}>
+          {form.role === 'student' && <label>Roll Number<input value={form.rollNumber} maxLength="50" required onChange={event => setForm(current => ({ ...current, rollNumber: event.target.value }))} /></label>}
+          {['department', 'faculty', 'student'].includes(form.role) && <label>Department<select value={form.department} onChange={event => setForm(current => ({ ...current, department: event.target.value }))}>
             {departments.map(item => <option value={item.name} key={item.name}>{item.name}</option>)}
           </select></label>}
           <button type="submit" className="primary-button" disabled={saving}>{saving ? 'Creating…' : 'Create account'}</button>
         </form>
+      </div>
+      <div className="card admin-user-create">
+        <div className="card-header"><div><h2>Registration access keys</h2><p>Only key hashes are stored. Newly generated keys are shown once.</p></div></div>
+        <form onSubmit={createFacultyAccessKey}>
+          <label>Authorize a new faculty account for<select value={newFacultyKeyDepartment} onChange={event => setNewFacultyKeyDepartment(event.target.value)}>
+            {departments.map(item => <option value={item.name} key={item.name}>{item.name}</option>)}
+          </select></label>
+          <button type="submit" className="primary-button">Generate one-time faculty key</button>
+        </form>
+        {generatedAccessKey && <div className="admin-invite-result" role="status">
+          <p>Copy this {generatedAccessKey.role} key now. The plaintext will not be available again.</p>
+          <input aria-label="New registration access key" readOnly value={generatedAccessKey.accessKey} onFocus={event => event.currentTarget.select()} />
+          <button type="button" className="compact-button" onClick={() => setGeneratedAccessKey(null)}>Dismiss key</button>
+        </div>}
+        {accessKeys.length > 0 && <div className="admin-invite-list">
+          <h3>Configured registration keys</h3>
+          {accessKeys.map(key => <div className="admin-invite-row" key={key.id}>
+            <div><strong>{key.role === 'admin' ? 'Administrator setup' : key.role === 'department' ? `${key.department} department` : `${key.department} faculty`}</strong><small>{key.id} · {key.used ? 'Used' : key.active ? 'Active' : 'Disabled'} · hash-only storage</small></div>
+            <div className="admin-user-actions">
+              <button type="button" className="compact-button" onClick={() => rotateAccessKey(key)}>Reset key</button>
+              <button type="button" className="compact-button" onClick={() => setAccessKeyActive(key, !key.active)}>{key.active ? 'Disable' : 'Activate'}</button>
+            </div>
+          </div>)}
+        </div>}
       </div>
       <div className="card admin-user-create">
         <div className="card-header"><div><h2>Issue a faculty registration key</h2><p>Create a one-time key bound to a faculty member’s email, ID, and department.</p></div></div>
@@ -1617,7 +1700,7 @@ function AdminUserManagement({ user: currentUser }) {
         {loading ? <p className="admin-user-message">Loading accounts…</p> : users.length === 0 ? <p className="admin-user-message">No campus accounts found.</p> : filteredUsers.length === 0 ? <p className="admin-user-message">No accounts match your search.</p> : (
           <div className="table-wrap">
             <table className="admin-user-table">
-              <thead><tr><th>User</th><th>Role</th><th>Staff ID</th><th>Department</th><th>Account</th><th>Action</th></tr></thead>
+              <thead><tr><th>User</th><th>Role</th><th>Account ID</th><th>Department</th><th>Account</th><th>Action</th></tr></thead>
               <tbody>{filteredUsers.map(user => {
                 const edit = edits[user.id]
                 const isSelf = user.id === currentUser?.id
@@ -1626,8 +1709,12 @@ function AdminUserManagement({ user: currentUser }) {
                   <td><select aria-label={`Role for ${user.name}`} value={edit?.role || user.role} onChange={event => updateUserEdit(user.id, 'role', event.target.value)}>
                     <option value="student">Student</option><option value="faculty">Faculty</option><option value="department">HOD / Department</option><option value="admin">Admin</option>
                   </select></td>
-                  <td>{['department', 'faculty'].includes(edit?.role) ? <input aria-label={`${edit?.role === 'faculty' ? 'Faculty / Employee ID' : 'HOD / Department ID'} for ${user.name}`} value={edit.staffId} maxLength="50" onChange={event => updateUserEdit(user.id, 'staffId', event.target.value)} /> : '—'}</td>
-                  <td>{['department', 'faculty'].includes(edit?.role) ? <select aria-label={`Department for ${user.name}`} value={edit.department} onChange={event => updateUserEdit(user.id, 'department', event.target.value)}>
+                  <td>{edit?.role === 'student'
+                    ? <input aria-label={`Roll number for ${user.name}`} value={edit.rollNumber} maxLength="50" onChange={event => updateUserEdit(user.id, 'rollNumber', event.target.value)} />
+                    : ['department', 'faculty'].includes(edit?.role)
+                      ? <input aria-label={`${edit.role === 'faculty' ? 'Faculty / Employee ID' : 'HOD / Department ID'} for ${user.name}`} value={edit.staffId} maxLength="50" onChange={event => updateUserEdit(user.id, 'staffId', event.target.value)} />
+                      : '—'}</td>
+                  <td>{['department', 'faculty', 'student'].includes(edit?.role) ? <select aria-label={`Department for ${user.name}`} value={edit.department} onChange={event => updateUserEdit(user.id, 'department', event.target.value)}>
                     <option value="">Select department</option>{departments.map(item => <option value={item.name} key={item.name}>{item.name}</option>)}
                   </select> : '—'}</td>
                   <td><select aria-label={`Account status for ${user.name}`} value={edit?.isActive ? 'active' : 'disabled'} disabled={isSelf} onChange={event => updateUserEdit(user.id, 'isActive', event.target.value === 'active')}>
@@ -1959,6 +2046,7 @@ function AuthModal({ onClose, onAuthenticated, required = false }) {
   const [email, setEmail] = useState('')
   const [facultyId, setFacultyId] = useState('')
   const [departmentId, setDepartmentId] = useState('')
+  const [rollNumber, setRollNumber] = useState('')
   const [accessKey, setAccessKey] = useState('')
   const [password, setPassword] = useState('')
   const [confirmPassword, setConfirmPassword] = useState('')
@@ -1972,6 +2060,10 @@ function AuthModal({ onClose, onAuthenticated, required = false }) {
     event.preventDefault()
     setError('')
     setSuccess('')
+    if (mode === 'register' && portal === 'admin') {
+      setError('Administrator accounts are provisioned through the secure setup process.')
+      return
+    }
     if (['register', 'reset'].includes(mode)) {
       if (password !== confirmPassword) {
         setError('Passwords do not match.')
@@ -2011,6 +2103,7 @@ function AuthModal({ onClose, onAuthenticated, required = false }) {
             password,
             confirmPassword,
             role: portal,
+            ...(portal === 'student' ? { rollNumber, department: branch } : {}),
             ...(portal === 'faculty' ? { facultyId, department: branch, accessKey } : {}),
             ...(portal === 'department' ? { facultyId, department: branch, accessKey } : {}),
             ...(portal === 'admin' ? { accessKey } : {}),
@@ -2106,8 +2199,14 @@ function AuthModal({ onClose, onAuthenticated, required = false }) {
             </select>
           </label>}
           {mode === 'login' && portal === 'department' && <label>Department ID<input value={departmentId} maxLength="50" onChange={event => setDepartmentId(event.target.value)} required placeholder="Enter your registered department ID" /></label>}
-          {(mode === 'register' || mode === 'login' && ['faculty', 'admin'].includes(portal)) && portal !== 'student' && <label>{portal === 'admin' ? 'Administrator name' : 'Full name'}<input autoComplete="name" value={name} maxLength="100" onChange={event => setName(event.target.value)} required placeholder="Enter your registered full name" /></label>}
-          {mode !== 'reset' && <label>{mode === 'register' && portal === 'department' ? 'Official email' : 'Email address'}<input type="email" autoComplete={mode === 'login' ? 'username' : 'email'} value={email} maxLength="254" onChange={event => setEmail(event.target.value)} required placeholder="name@college.edu" /></label>}
+          {(mode === 'register' && portal !== 'admin' || mode === 'login' && ['faculty', 'admin'].includes(portal)) && <label>Full name<input autoComplete="name" value={name} maxLength="100" onChange={event => setName(event.target.value)} required placeholder="Enter your registered full name" /></label>}
+          {mode !== 'reset' && !(mode === 'register' && portal === 'admin') && <label>{mode === 'register' && portal === 'department' ? 'Official email' : mode === 'login' && ['student', 'faculty'].includes(portal) ? 'Email or ID' : 'Email address'}<input type={mode === 'login' && ['student', 'faculty'].includes(portal) ? 'text' : 'email'} autoComplete={mode === 'login' ? 'username' : 'email'} value={email} maxLength="254" onChange={event => setEmail(event.target.value)} required placeholder={mode === 'login' && ['student', 'faculty'].includes(portal) ? 'Enter your email or registered ID' : 'name@college.edu'} /></label>}
+          {mode === 'register' && portal === 'student' && <>
+            <label>Roll Number<input value={rollNumber} maxLength="50" onChange={event => setRollNumber(event.target.value)} required placeholder="Enter your student roll number" /></label>
+            <label>Department<select value={branch} onChange={event => setBranch(event.target.value)} required>
+              {departments.map(item => <option value={item.name} key={item.name}>{item.name}</option>)}
+            </select></label>
+          </>}
           {mode === 'register' && portal === 'faculty' && <>
             <label>Faculty ID / Employee ID<input value={facultyId} maxLength="50" onChange={event => setFacultyId(event.target.value)} required placeholder="Enter your faculty or employee ID" /></label>
             <label>Department<select value={branch} onChange={event => setBranch(event.target.value)} required>
@@ -2120,22 +2219,23 @@ function AuthModal({ onClose, onAuthenticated, required = false }) {
             </select></label>
             <label>HOD / Department ID<input value={facultyId} maxLength="50" onChange={event => setFacultyId(event.target.value)} required placeholder="Enter the department account ID" /></label>
           </>}
-          {mode === 'register' && ['faculty', 'department', 'admin'].includes(portal) && <label>{portal === 'faculty' ? 'Faculty access key' : portal === 'department' ? 'Department access key' : 'Administrator access key'}<input type="password" autoComplete="off" value={accessKey} maxLength="256" onChange={event => setAccessKey(event.target.value)} required /></label>}
-          {['login', 'register', 'reset'].includes(mode) && <label className="auth-password-label">{mode === 'reset' ? 'New password' : 'Password'}
+          {mode === 'register' && ['faculty', 'department'].includes(portal) && <label>{portal === 'faculty' ? 'Faculty access key' : 'Department access key'}<input type="password" autoComplete="off" value={accessKey} maxLength="256" onChange={event => setAccessKey(event.target.value)} required /></label>}
+          {mode === 'register' && portal === 'admin' && <p className="auth-registration-notice" role="note">Administrator accounts cannot be created publicly. Use the secure administrator setup or ask an existing administrator to provision an account.</p>}
+          {(['login', 'register', 'reset'].includes(mode) && !(mode === 'register' && portal === 'admin')) && <label className="auth-password-label">{mode === 'reset' ? 'New password' : 'Password'}
             <span className="auth-password-control">
               <input type={passwordVisible ? 'text' : 'password'} autoComplete={mode === 'login' ? 'current-password' : 'new-password'} value={password} maxLength="72" onChange={event => setPassword(event.target.value)} required minLength={mode === 'register' || mode === 'reset' ? '8' : undefined} placeholder={mode === 'login' ? 'Enter your password' : 'Create a secure password'} />
               <button type="button" className="auth-password-toggle" aria-label={passwordVisible ? 'Hide password' : 'Show password'} onClick={() => setPasswordVisible(value => !value)}>{passwordVisible ? <EyeOff size={17}/> : <Eye size={17}/>}</button>
             </span>
             {['register', 'reset'].includes(mode) && <small className="auth-password-hint">8–72 characters, including uppercase, lowercase, a number, and a symbol.</small>}
           </label>}
-          {['register', 'reset'].includes(mode) && <label className="auth-password-label">Confirm password
+          {['register', 'reset'].includes(mode) && !(mode === 'register' && portal === 'admin') && <label className="auth-password-label">Confirm password
             <span className="auth-password-control">
               <input type={confirmPasswordVisible ? 'text' : 'password'} autoComplete="new-password" value={confirmPassword} maxLength="72" onChange={event => setConfirmPassword(event.target.value)} required minLength="8" placeholder="Re-enter your password" />
               <button type="button" className="auth-password-toggle" aria-label={confirmPasswordVisible ? 'Hide confirm password' : 'Show confirm password'} onClick={() => setConfirmPasswordVisible(value => !value)}>{confirmPasswordVisible ? <EyeOff size={17}/> : <Eye size={17}/>}</button>
             </span>
           </label>}
           {error && <p className="form-error" role="alert">{error}</p>}
-          <button className="primary-button auth-submit" type="submit" disabled={busy}>{busy ? 'Please wait...' : mode === 'login' ? 'Sign in' : mode === 'register' ? 'Create account' : mode === 'forgot' ? 'Send reset link' : 'Reset password'}</button>
+          <button className="primary-button auth-submit" type="submit" disabled={busy || mode === 'register' && portal === 'admin'}>{busy ? 'Please wait...' : mode === 'login' ? 'Sign in' : mode === 'register' ? portal === 'admin' ? 'Administrator setup required' : 'Create account' : mode === 'forgot' ? 'Send reset link' : 'Reset password'}</button>
           {mode === 'login' && <button type="button" className="auth-switch auth-forgot-link" disabled={busy} onClick={() => { setMode('forgot'); setError(''); setSuccess('') }}>Forgot password?</button>}
           <button type="button" className="auth-switch" disabled={busy} onClick={() => {
             const nextMode = mode === 'login' || mode === 'reset' ? 'register' : 'login'

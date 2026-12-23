@@ -23,15 +23,74 @@ const INITIAL_FACULTY_DEPARTMENTS = Object.freeze({
   DS01: 'Data Science',
 })
 
+export function hashAccessKey(value) {
+  return crypto.createHash('sha256').update(value).digest('hex')
+}
+
+export function hashRegistrationAccessKey(value) {
+  const pepper = process.env.ACCESS_KEY_HASH_SECRET || process.env.JWT_SECRET || 'campusmind-local-development-access-key-pepper'
+  return crypto.createHmac('sha256', pepper).update(value).digest('hex')
+}
+
+export function matchesRegistrationAccessKey(candidate, expectedHash) {
+  if (typeof candidate !== 'string' || candidate.length > 256
+    || typeof expectedHash !== 'string' || !/^[a-f\d]{64}$/i.test(expectedHash)) return false
+  const candidateHash = Buffer.from(hashRegistrationAccessKey(candidate), 'hex')
+  const expected = Buffer.from(expectedHash, 'hex')
+  return crypto.timingSafeEqual(candidateHash, expected)
+}
+
 function keysEqual(candidate, expected) {
-  if (typeof candidate !== 'string' || candidate.length > 256 || typeof expected !== 'string') return false
-  const candidateHash = crypto.createHash('sha256').update(candidate).digest()
-  const expectedHash = crypto.createHash('sha256').update(expected).digest()
-  return crypto.timingSafeEqual(candidateHash, expectedHash)
+  return typeof expected === 'string' && matchesRegistrationAccessKey(candidate, hashRegistrationAccessKey(expected))
 }
 
 export function matchesAccessKey(candidate, expected) {
   return Boolean(expected) && keysEqual(candidate, expected)
+}
+
+export function configuredAccessKeys(env = process.env) {
+  const configured = []
+  if (env[ADMIN_ACCESS_KEY_ENV]) configured.push({
+    keyId: ADMIN_ACCESS_KEY_ENV,
+    role: 'admin',
+    department: '',
+    value: env[ADMIN_ACCESS_KEY_ENV],
+    oneTime: false,
+  })
+  for (const [department, variable] of Object.entries(DEPARTMENT_ACCESS_KEY_ENV)) {
+    const value = env[variable]
+    if (value) configured.push({
+      keyId: variable,
+      role: 'department',
+      department,
+      value,
+      oneTime: false,
+    })
+  }
+  for (const [variable, value] of Object.entries(env)) {
+    if (!variable.startsWith(FACULTY_ACCESS_KEY_PREFIX) || !value) continue
+    const suffix = variable.slice(FACULTY_ACCESS_KEY_PREFIX.length)
+    const department = env[`${FACULTY_ACCESS_DEPARTMENT_PREFIX}${suffix}`]
+      || INITIAL_FACULTY_DEPARTMENTS[suffix]
+    if (!DEPARTMENTS.includes(department)) {
+      throw new Error(`Set FACULTY_ACCESS_DEPARTMENT_${suffix} to a supported department`)
+    }
+    configured.push({
+      keyId: variable,
+      role: 'faculty',
+      department,
+      value,
+      oneTime: true,
+    })
+  }
+  const hashes = new Set()
+  for (const key of configured) {
+    if (key.value.length > 256) throw new Error(`${key.keyId} must be no longer than 256 characters`)
+    const hash = hashAccessKey(key.value)
+    if (hashes.has(hash)) throw new Error('Configured faculty and department access keys must be unique')
+    hashes.add(hash)
+  }
+  return configured
 }
 
 export function matchesDepartmentId(candidate, expected) {

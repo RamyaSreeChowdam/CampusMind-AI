@@ -11,6 +11,8 @@ services:
         value: production
       - key: JWT_SECRET
         generateValue: true
+      - key: ACCESS_KEY_HASH_SECRET
+        generateValue: true
       - key: MONGODB_URI
         sync: false
       - key: ADMIN_MASTER_ACCESS_KEY
