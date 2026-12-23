@@ -1421,6 +1421,26 @@ td{color:#596277}
   min-width: 0;
   padding: 18px;
 }
+.admin-invite-result {
+  display: grid;
+  justify-items: start;
+  gap: 10px;
+  margin-top: 16px;
+  padding: 14px;
+  border: 1px solid var(--campus-border);
+  border-radius: 9px;
+  background: #f8f9fc;
+}
+.admin-invite-result p {
+  margin: 0;
+  color: var(--campus-muted);
+  font-size: 12px;
+}
+.admin-invite-result input {
+  width: 100%;
+  max-width: 520px;
+  font-family: monospace;
+}
 .admin-user-create form {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -1551,7 +1571,7 @@ td{color:#596277}
   color: #147c73;
 }
 .auth-modal .register-role-picker {
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(4, minmax(0, 1fr));
 }
 .auth-modal .auth-registration-notice {
   margin: -4px 0 14px;

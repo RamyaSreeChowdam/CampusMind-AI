@@ -1392,9 +1392,12 @@ function AdminUserManagement({ user: currentUser }) {
   const [summary, setSummary] = useState(null)
   const [edits, setEdits] = useState({})
   const [form, setForm] = useState({ name: '', email: '', password: '', role: 'department', staffId: '', department: departments[0].name })
+  const [inviteForm, setInviteForm] = useState({ name: '', email: '', staffId: '', department: departments[0].name })
+  const [facultyInvite, setFacultyInvite] = useState(null)
   const [userSearch, setUserSearch] = useState('')
   const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState(false)
+  const [issuingInvite, setIssuingInvite] = useState(false)
   const [savingUserId, setSavingUserId] = useState('')
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
@@ -1459,6 +1462,28 @@ function AdminUserManagement({ user: currentUser }) {
       setError(createError.message)
     } finally {
       setSaving(false)
+    }
+  }
+
+  async function issueFacultyInvite(event) {
+    event.preventDefault()
+    setIssuingInvite(true)
+    setError('')
+    setNotice('')
+    setFacultyInvite(null)
+    try {
+      const data = await api('/api/admin/faculty-invites', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(inviteForm),
+      })
+      setFacultyInvite(data.invite)
+      setInviteForm({ name: '', email: '', staffId: '', department: departments[0].name })
+      setNotice('Faculty access key created. Share it with the faculty member privately; it is displayed only once.')
+    } catch (inviteError) {
+      setError(inviteError.message)
+    } finally {
+      setIssuingInvite(false)
     }
   }
 
@@ -1532,6 +1557,23 @@ function AdminUserManagement({ user: currentUser }) {
           </select></label>}
           <button type="submit" className="primary-button" disabled={saving}>{saving ? 'Creating…' : 'Create account'}</button>
         </form>
+      </div>
+      <div className="card admin-user-create">
+        <div className="card-header"><div><h2>Issue a faculty registration key</h2><p>Create a one-time key bound to a faculty member’s email, ID, and department.</p></div></div>
+        <form onSubmit={issueFacultyInvite}>
+          <label>Faculty name<input value={inviteForm.name} maxLength="100" required onChange={event => setInviteForm(current => ({ ...current, name: event.target.value }))} /></label>
+          <label>Email<input type="email" autoComplete="email" value={inviteForm.email} maxLength="254" required onChange={event => setInviteForm(current => ({ ...current, email: event.target.value }))} /></label>
+          <label>Employee ID<input value={inviteForm.staffId} maxLength="50" required onChange={event => setInviteForm(current => ({ ...current, staffId: event.target.value }))} /></label>
+          <label>Department<select value={inviteForm.department} onChange={event => setInviteForm(current => ({ ...current, department: event.target.value }))}>
+            {departments.map(item => <option value={item.name} key={item.name}>{item.name}</option>)}
+          </select></label>
+          <button type="submit" className="primary-button" disabled={issuingInvite}>{issuingInvite ? 'Generating…' : 'Generate one-time key'}</button>
+        </form>
+        {facultyInvite && <div className="admin-invite-result" role="status">
+          <p>Copy this key now. It cannot be retrieved later and expires {new Date(facultyInvite.expiresAt).toLocaleString()}.</p>
+          <input aria-label="One-time faculty access key" readOnly value={facultyInvite.accessKey} onFocus={event => event.currentTarget.select()} />
+          <button type="button" className="compact-button" onClick={() => setFacultyInvite(null)}>Dismiss key</button>
+        </div>}
       </div>
       <div className="card admin-user-list">
         <div className="card-header"><div><h2>Campus users</h2><p>{users.length} account(s), with passwords and device tokens kept private.</p></div><button className="link-button" type="button" onClick={() => reloadUsers().catch(loadError => setError(loadError.message))}>Refresh</button></div>
@@ -1882,7 +1924,7 @@ function AuthModal({ onClose, onAuthenticated }) {
   const [name, setName] = useState('')
   const [email, setEmail] = useState('')
   const [facultyId, setFacultyId] = useState('')
-  const [hodDepartmentId, setHodDepartmentId] = useState('')
+  const [accessKey, setAccessKey] = useState('')
   const [password, setPassword] = useState('')
   const [confirmPassword, setConfirmPassword] = useState('')
   const [passwordVisible, setPasswordVisible] = useState(false)
@@ -1927,8 +1969,9 @@ function AuthModal({ onClose, onAuthenticated }) {
             password,
             confirmPassword,
             role: portal,
-            ...(portal === 'faculty' ? { facultyId, department: branch } : {}),
-            ...(portal === 'department' ? { hodDepartmentId, department: branch } : {}),
+            ...(portal === 'faculty' ? { facultyId, department: branch, accessKey } : {}),
+            ...(portal === 'department' ? { department: branch, accessKey } : {}),
+            ...(portal === 'admin' ? { accessKey } : {}),
           }
           : mode === 'forgot'
             ? { email }
@@ -1945,10 +1988,9 @@ function AuthModal({ onClose, onAuthenticated }) {
         setName('')
         setEmail('')
         setFacultyId('')
-        setHodDepartmentId('')
+        setAccessKey('')
         setPassword('')
         setConfirmPassword('')
-        setPortal('student')
         setSuccess('Account created successfully. Sign in with your registered email and password.')
       } else if (mode === 'forgot') {
         setSuccess(data.message || 'If an active account uses this email, password reset instructions will be sent.')
@@ -1995,17 +2037,17 @@ function AuthModal({ onClose, onAuthenticated }) {
             : mode === 'register'
               ? portal === 'student'
                 ? 'Create a student account.'
-                : 'Faculty and Department / HOD accounts must be provisioned by an authorized administrator. Selecting a portal does not grant access.'
+                : 'Use the authorized access key for your selected role.'
               : mode === 'reset'
                 ? 'Enter a new password for your CampusMind account.'
                 : 'Enter your account email. If it is registered, we will send password reset instructions.'}</p>
           {success && <p className="auth-success" role="status">{success}</p>}
           {mode === 'register' && <div className="role-picker register-role-picker" role="group" aria-label="Choose an account portal">
-            {[['student', 'Student'], ['faculty', 'Faculty'], ['department', 'Department / HOD']].map(([value, label]) => (
-              <button key={value} type="button" className={portal === value ? 'selected' : ''} aria-pressed={portal === value} onClick={() => { setPortal(value); setError('') }}>{label}</button>
+            {[['student', 'Student'], ['faculty', 'Faculty'], ['department', 'Department'], ['admin', 'Administrator']].map(([value, label]) => (
+              <button key={value} type="button" className={portal === value ? 'selected' : ''} aria-pressed={portal === value} onClick={() => { setPortal(value); setAccessKey(''); setError('') }}>{label}</button>
             ))}
           </div>}
-          {mode === 'register' && portal !== 'student' && <p className="auth-registration-notice" role="note">Staff accounts can only be created by an authorized administrator. Public registration will not activate a faculty or department account.</p>}
+          {mode === 'register' && portal === 'faculty' && <p className="auth-registration-notice" role="note">Faculty access keys are issued individually by an administrator and can only be used for the assigned email, ID, and department.</p>}
           {mode === 'login' && <div className="role-picker" role="group" aria-label="Choose your login portal">
             {[['student', 'Student'], ['faculty', 'Faculty'], ['department', 'Department / HOD'], ['admin', 'Administrator']].map(([value, label]) => (
               <button key={value} type="button" className={portal === value ? 'selected' : ''} aria-pressed={portal === value} onClick={() => { setPortal(value); setError('') }}>{label}</button>
@@ -2016,8 +2058,8 @@ function AuthModal({ onClose, onAuthenticated }) {
               {departments.map(item => <option value={item.name} key={item.name}>{item.name}</option>)}
             </select>
           </label>}
-          {(mode === 'register' || (mode === 'login' && portal !== 'student')) && <label>Full name<input autoComplete="name" value={name} maxLength="100" onChange={event => setName(event.target.value)} required placeholder="Enter your registered full name" /></label>}
-          {mode !== 'reset' && <label>Email address<input type="email" autoComplete={mode === 'login' ? 'username' : 'email'} value={email} maxLength="254" onChange={event => setEmail(event.target.value)} required placeholder="name@college.edu" /></label>}
+          {(mode === 'register' && portal !== 'department' || mode === 'login' && ['faculty', 'admin'].includes(portal)) && <label>{mode === 'register' && portal === 'admin' ? 'Administrator name' : 'Full name'}<input autoComplete="name" value={name} maxLength="100" onChange={event => setName(event.target.value)} required placeholder="Enter your registered full name" /></label>}
+          {mode !== 'reset' && <label>{mode === 'register' && portal === 'department' ? 'Official email' : 'Email address'}<input type="email" autoComplete={mode === 'login' ? 'username' : 'email'} value={email} maxLength="254" onChange={event => setEmail(event.target.value)} required placeholder="name@college.edu" /></label>}
           {mode === 'register' && portal === 'faculty' && <>
             <label>Faculty ID / Employee ID<input value={facultyId} maxLength="50" onChange={event => setFacultyId(event.target.value)} required placeholder="Enter your faculty or employee ID" /></label>
             <label>Department<select value={branch} onChange={event => setBranch(event.target.value)} required>
@@ -2025,11 +2067,11 @@ function AuthModal({ onClose, onAuthenticated }) {
             </select></label>
           </>}
           {mode === 'register' && portal === 'department' && <>
-            <label>HOD / Department ID<input value={hodDepartmentId} maxLength="50" onChange={event => setHodDepartmentId(event.target.value)} required placeholder="Enter your HOD or department ID" /></label>
-            <label>Department Name<select value={branch} onChange={event => setBranch(event.target.value)} required>
+            <label>Department name<select value={branch} onChange={event => setBranch(event.target.value)} required>
               {departments.map(item => <option value={item.name} key={item.name}>{item.name}</option>)}
             </select></label>
           </>}
+          {mode === 'register' && ['faculty', 'department', 'admin'].includes(portal) && <label>{portal === 'faculty' ? 'Faculty access key' : portal === 'department' ? 'Department access key' : 'Administrator access key'}<input type="password" autoComplete="off" value={accessKey} maxLength="256" onChange={event => setAccessKey(event.target.value)} required /></label>}
           {['login', 'register', 'reset'].includes(mode) && <label className="auth-password-label">{mode === 'reset' ? 'New password' : 'Password'}
             <span className="auth-password-control">
               <input type={passwordVisible ? 'text' : 'password'} autoComplete={mode === 'login' ? 'current-password' : 'new-password'} value={password} maxLength="72" onChange={event => setPassword(event.target.value)} required minLength={mode === 'register' || mode === 'reset' ? '8' : undefined} placeholder={mode === 'login' ? 'Enter your password' : 'Create a secure password'} />
@@ -2050,6 +2092,7 @@ function AuthModal({ onClose, onAuthenticated }) {
             const nextMode = mode === 'login' || mode === 'reset' ? 'register' : 'login'
             setMode(nextMode)
             if (nextMode === 'register') setPortal('student')
+            setAccessKey('')
             setError('')
             setSuccess('')
             setConfirmPassword('')

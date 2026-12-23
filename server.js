@@ -11,6 +11,7 @@ import crypto from 'crypto'
 import { fileURLToPath } from 'url'
 
 const app = express()
+if (process.env.RENDER) app.set('trust proxy', 1)
 const port = process.env.PORT || 3001
 const projectDir = path.dirname(fileURLToPath(import.meta.url))
 const dataDir = process.env.DATA_DIR ? path.resolve(process.env.DATA_DIR) : path.join(projectDir, 'data')
@@ -20,6 +21,7 @@ const mongoUri = process.env.MONGODB_URI || 'mongodb://127.0.0.1:27017/campusmin
 const departmentResponseIntervalHours = Number(process.env.DEPARTMENT_RESPONSE_INTERVAL_HOURS || 24)
 const departmentEscalationIntervalHours = Number(process.env.DEPARTMENT_ESCALATION_INTERVAL_HOURS || 48)
 const retryIntervalMs = 30 * 1000
+const facultyInviteLifetimeMs = 7 * 24 * 60 * 60 * 1000
 const isAdminSetupCommand = process.argv.includes('--setup-admin')
 
 for (const [name, value] of [
@@ -80,6 +82,21 @@ userSchema.index({ organizationId: 1, staffId: 1 }, {
   unique: true,
   partialFilterExpression: { staffId: { $type: 'string' } },
 })
+
+const facultyInviteSchema = new Schema({
+  keyHash: { type: String, required: true, unique: true },
+  name: { type: String, required: true, trim: true },
+  nameKey: { type: String, required: true },
+  email: { type: String, required: true, lowercase: true, trim: true },
+  staffId: { type: String, required: true, trim: true },
+  department: { type: String, required: true },
+  createdBy: { type: Schema.Types.ObjectId, ref: 'CampusUser', required: true },
+  expiresAt: { type: Date, required: true },
+  organizationId: { type: String, required: true, index: true },
+}, { timestamps: true })
+facultyInviteSchema.index({ organizationId: 1, email: 1 }, { unique: true })
+facultyInviteSchema.index({ organizationId: 1, staffId: 1 }, { unique: true })
+facultyInviteSchema.index({ expiresAt: 1 }, { expireAfterSeconds: 0 })
 
 const timelineSchema = new Schema({
   status: { type: String, required: true },
@@ -168,6 +185,7 @@ const notificationSchema = new Schema({
 notificationSchema.index({ userId: 1, organizationId: 1, createdAt: -1 })
 
 const User = mongoose.models.CampusUser || mongoose.model('CampusUser', userSchema)
+const FacultyInvite = mongoose.models.FacultyInvite || mongoose.model('FacultyInvite', facultyInviteSchema)
 const Complaint = mongoose.models.CampusComplaint || mongoose.model('CampusComplaint', complaintSchema)
 const AgentExecution = mongoose.models.AgentExecution || mongoose.model('AgentExecution', agentExecutionSchema)
 const Notification = mongoose.models.CampusNotification || mongoose.model('CampusNotification', notificationSchema)
@@ -241,6 +259,14 @@ mongoose.connection.on('disconnected', () => {
 if (!isAdminSetupCommand) void connectMongo()
 
 const DEPARTMENTS = ['CSE', 'CSE (AI & ML)', 'ECE', 'EEE', 'Data Science']
+const DEPARTMENT_ACCESS_KEY_ENV = {
+  CSE: 'DEPARTMENT_ACCESS_KEY_CSE',
+  'CSE (AI & ML)': 'DEPARTMENT_ACCESS_KEY_CSE_AI_ML',
+  ECE: 'DEPARTMENT_ACCESS_KEY_ECE',
+  EEE: 'DEPARTMENT_ACCESS_KEY_EEE',
+  'Data Science': 'DEPARTMENT_ACCESS_KEY_DATA_SCIENCE',
+}
+const ADMIN_ACCESS_KEY_ENV = 'ADMIN_MASTER_ACCESS_KEY'
 const CATEGORIES = [
   'Electrical issues',
   'Water supply',
@@ -692,18 +718,77 @@ function userView(user) {
   }
 }
 
+const authAttemptBuckets = new Map()
+const authAttemptWindowMs = 15 * 60 * 1000
+const authAttemptLimit = 10
+const authAttemptCleanupTimer = setInterval(() => {
+  const now = Date.now()
+  for (const [key, bucket] of authAttemptBuckets) {
+    if (bucket.expiresAt <= now) authAttemptBuckets.delete(key)
+  }
+}, authAttemptWindowMs)
+authAttemptCleanupTimer.unref()
+
+function allowAuthAttempt(req, res, action) {
+  const now = Date.now()
+  const ip = req.ip || req.socket.remoteAddress || 'unknown'
+  const key = `${action}:${ip}`
+  let bucket = authAttemptBuckets.get(key)
+  if (!bucket || bucket.expiresAt <= now) {
+    bucket = { count: 0, expiresAt: now + authAttemptWindowMs }
+  }
+  if (bucket.count >= authAttemptLimit) {
+    res.set('Retry-After', String(Math.ceil((bucket.expiresAt - now) / 1000)))
+    res.status(429).json({ error: 'Too many authentication attempts. Try again later.' })
+    return false
+  }
+  bucket.count += 1
+  authAttemptBuckets.set(key, bucket)
+  return true
+}
+
+function requireAccessKey(candidate, environmentVariable, res) {
+  const expected = process.env[environmentVariable]
+  if (!expected || expected.length < 32) {
+    res.status(503).json({ error: 'Secure registration is not configured for this role' })
+    return false
+  }
+  if (typeof candidate !== 'string' || candidate.length > 256
+    || !crypto.timingSafeEqual(
+      crypto.createHash('sha256').update(candidate).digest(),
+      crypto.createHash('sha256').update(expected).digest(),
+    )) {
+    res.status(403).json({ error: 'Invalid access key' })
+    return false
+  }
+  return true
+}
+
 app.post('/api/auth/register', async (req, res, next) => {
+  if (!allowAuthAttempt(req, res, 'register')) return
   try {
-    const name = typeof req.body.name === 'string' ? req.body.name.trim() : ''
+    const submittedName = typeof req.body.name === 'string' ? req.body.name.trim() : ''
     const email = typeof req.body.email === 'string' ? req.body.email.trim().toLowerCase() : ''
     const password = typeof req.body.password === 'string' ? req.body.password : ''
     const confirmPassword = typeof req.body.confirmPassword === 'string' ? req.body.confirmPassword : ''
     const role = req.body.role || 'student'
-    if (!name || name.length > 100) {
+    const department = typeof req.body.department === 'string' ? req.body.department.trim() : ''
+    const staffId = typeof req.body.facultyId === 'string' ? req.body.facultyId.trim().toUpperCase() : ''
+    const accessKey = typeof req.body.accessKey === 'string' ? req.body.accessKey : ''
+    if (!['student', 'faculty', 'department', 'admin'].includes(role)) {
+      return res.status(403).json({ error: 'This account role is not permitted' })
+    }
+    if (role !== 'department' && (!submittedName || submittedName.length > 100)) {
       return res.status(400).json({ error: 'Enter your name (up to 100 characters)' })
     }
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || email.length > 254) {
       return res.status(400).json({ error: 'Enter a valid email address' })
+    }
+    if (['faculty', 'department'].includes(role) && !DEPARTMENTS.includes(department)) {
+      return res.status(400).json({ error: 'Select a valid department' })
+    }
+    if (role === 'faculty' && (!staffId || staffId.length > 50)) {
+      return res.status(400).json({ error: 'Enter a valid Faculty / Employee ID (up to 50 characters)' })
     }
     if (password !== confirmPassword) {
       return res.status(400).json({ error: 'Passwords do not match' })
@@ -715,13 +800,49 @@ app.post('/api/auth/register', async (req, res, next) => {
       || !/[^A-Za-z0-9]/.test(password)) {
       return res.status(400).json({ error: 'Password must be 8–72 characters with an uppercase letter, lowercase letter, number, and symbol' })
     }
-    if (role !== 'student') return res.status(403).json({ error: 'Staff and administrator accounts must be provisioned by an authorized administrator' })
+    if (role === 'admin' && !requireAccessKey(accessKey, ADMIN_ACCESS_KEY_ENV, res)) return
+    if (role === 'department' && !requireAccessKey(accessKey, DEPARTMENT_ACCESS_KEY_ENV[department], res)) return
+
+    let registrationName = submittedName
+    let facultyInviteId
+    if (role === 'faculty') {
+      if (!accessKey || accessKey.length > 256) return res.status(403).json({ error: 'Invalid, expired, or mismatched faculty access key' })
+      const nameKey = submittedName.replace(/\s+/g, ' ').toLocaleLowerCase()
+      const keyHash = crypto.createHash('sha256').update(accessKey).digest('hex')
+      const matchingInvite = await FacultyInvite.findOne({
+        keyHash,
+        nameKey,
+        email,
+        staffId,
+        department,
+        organizationId: 'north-campus',
+        expiresAt: { $gt: new Date() },
+      }).select('_id').lean()
+      if (!matchingInvite) return res.status(403).json({ error: 'Invalid, expired, or mismatched faculty access key' })
+      facultyInviteId = matchingInvite._id
+      const emailOrIdExists = await User.exists({
+        organizationId: 'north-campus',
+        $or: [{ email }, { staffId }],
+      })
+      if (emailOrIdExists) return res.status(409).json({ error: 'An account already exists for this email or Faculty / Employee ID' })
+    }
+
     const passwordHash = await bcrypt.hash(password, 10)
+    if (role === 'faculty') {
+      const invite = await FacultyInvite.findOneAndDelete({
+        _id: facultyInviteId,
+        expiresAt: { $gt: new Date() },
+      })
+      if (!invite) return res.status(403).json({ error: 'Invalid, expired, or mismatched faculty access key' })
+      registrationName = invite.name
+    }
     const user = await User.create({
-      name: name.trim(),
-      email: email.toLowerCase().trim(),
+      name: role === 'department' ? `${department} Department` : registrationName,
+      email,
       passwordHash,
-      role: 'student',
+      role,
+      ...(role === 'faculty' ? { staffId, department } : {}),
+      ...(role === 'department' ? { department } : {}),
       organizationId: 'north-campus',
     })
     const token = jwt.sign({
@@ -733,7 +854,13 @@ app.post('/api/auth/register', async (req, res, next) => {
     }, jwtSecret, { expiresIn: '12h' })
     res.status(201).json({ token, user: userView(user) })
   } catch (error) {
-    if (error.code === 11000) return res.status(409).json({ error: 'An account already exists for this email' })
+    if (error.code === 11000) {
+      return res.status(409).json({
+        error: error.keyPattern?.staffId
+          ? 'An account already exists for this email or Faculty / Employee ID'
+          : 'An account already exists for this email',
+      })
+    }
     next(error)
   }
 })
@@ -843,6 +970,7 @@ app.post('/api/auth/reset-password', async (req, res, next) => {
 })
 
 app.post('/api/auth/login', async (req, res, next) => {
+  if (!allowAuthAttempt(req, res, 'login')) return
   try {
     const portalRoles = { student: 'student', faculty: 'faculty', department: 'department', admin: 'admin' }
     const portalLabels = { student: 'student', faculty: 'faculty', department: 'Department / HOD', admin: 'administrator' }
@@ -850,7 +978,7 @@ app.post('/api/auth/login', async (req, res, next) => {
     if (req.body.portal !== undefined && !Object.prototype.hasOwnProperty.call(portalRoles, req.body.portal)) {
       return res.status(400).json({ error: 'Select a valid login portal' })
     }
-    if (req.body.portal && req.body.portal !== 'student' && (!loginName || loginName.length > 100)) {
+    if (['faculty', 'admin'].includes(req.body.portal) && (!loginName || loginName.length > 100)) {
       return res.status(400).json({ error: 'Enter the full name registered to this account' })
     }
     if (['faculty', 'department'].includes(req.body.portal) && !DEPARTMENTS.includes(req.body.department)) {
@@ -860,7 +988,7 @@ app.post('/api/auth/login', async (req, res, next) => {
     if (!user || user.isActive === false || !(await bcrypt.compare(req.body.password || '', user.passwordHash))) {
       return res.status(401).json({ error: 'Incorrect email or password' })
     }
-    if (req.body.portal && req.body.portal !== 'student' && loginName.toLowerCase() !== user.name.trim().replace(/\s+/g, ' ').toLowerCase()) {
+    if (['faculty', 'admin'].includes(req.body.portal) && loginName.toLowerCase() !== user.name.trim().replace(/\s+/g, ' ').toLowerCase()) {
       return res.status(401).json({ error: 'Incorrect name, email, or password' })
     }
     if (req.body.portal && user.role !== portalRoles[req.body.portal]) {
@@ -924,6 +1052,65 @@ app.get('/api/admin/users', auth, requireRole('admin'), async (req, res, next) =
       .lean()
     res.json({ users: users.map(user => userView(user)) })
   } catch (error) {
+    next(error)
+  }
+})
+
+app.post('/api/admin/faculty-invites', auth, requireRole('admin'), async (req, res, next) => {
+  if (!allowAuthAttempt(req, res, 'faculty-invite')) return
+  try {
+    const name = typeof req.body.name === 'string' ? req.body.name.trim() : ''
+    const email = typeof req.body.email === 'string' ? req.body.email.trim().toLowerCase() : ''
+    const staffId = typeof req.body.staffId === 'string' ? req.body.staffId.trim().toUpperCase() : ''
+    const department = typeof req.body.department === 'string' ? req.body.department.trim() : ''
+    if (!name || name.length > 100 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || email.length > 254) {
+      return res.status(400).json({ error: 'Enter a name and a valid email address' })
+    }
+    if (!staffId || staffId.length > 50) {
+      return res.status(400).json({ error: 'Enter a Faculty / Employee ID (up to 50 characters)' })
+    }
+    if (!DEPARTMENTS.includes(department)) return res.status(400).json({ error: 'Select a valid department' })
+
+    const now = new Date()
+    await FacultyInvite.deleteMany({ organizationId: req.user.organizationId, expiresAt: { $lte: now } })
+    const existingAccount = await User.exists({
+      organizationId: req.user.organizationId,
+      $or: [{ email }, { staffId }],
+    })
+    if (existingAccount) return res.status(409).json({ error: 'An account already exists for this email or Faculty / Employee ID' })
+
+    await FacultyInvite.deleteMany({
+      organizationId: req.user.organizationId,
+      $or: [{ email }, { staffId }],
+    })
+    const accessKey = crypto.randomBytes(32).toString('hex')
+    const invite = await FacultyInvite.create({
+      keyHash: crypto.createHash('sha256').update(accessKey).digest('hex'),
+      name,
+      nameKey: name.replace(/\s+/g, ' ').toLocaleLowerCase(),
+      email,
+      staffId,
+      department,
+      createdBy: req.user.sub,
+      expiresAt: new Date(now.getTime() + facultyInviteLifetimeMs),
+      organizationId: req.user.organizationId,
+    })
+    res.set('Cache-Control', 'no-store, private')
+    res.status(201).json({
+      invite: {
+        id: String(invite._id),
+        name: invite.name,
+        email: invite.email,
+        staffId: invite.staffId,
+        department: invite.department,
+        expiresAt: invite.expiresAt,
+        accessKey,
+      },
+    })
+  } catch (error) {
+    if (error.code === 11000) {
+      return res.status(409).json({ error: 'A pending faculty registration already exists for this email or ID' })
+    }
     next(error)
   }
 })
